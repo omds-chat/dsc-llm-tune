@@ -1,11 +1,21 @@
 {
-  "name": "dsc-llm-tune",
+  "name": "@omds-chat/dsc-llm-tune",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "description": "dsc 插件 dsc-llm-tune:让用户直接设定 LLM 请求参数(温度、top_p、max_tokens、停止词),不提供预设;与 dsc-humanize 互斥;已接入宿主插件设置表面,JSON 文本导入保留为兼容路径",
   "license": "Apache-2.0",
   "author": "omds-chat",
+  "files": [
+    "dist/",
+    "README.md",
+    "README.en-US.md",
+    "LICENSE",
+    "COPYRIGHT"
+  ],
   "scripts": {
     "build": "node build.mjs",
     "type": "tsc --noEmit",
