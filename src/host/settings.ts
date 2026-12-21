@@ -10,11 +10,14 @@ import type { SettingDescriptor, SettingValue } from '../types.js'
  * 这里只交描述与读取,渲染、样式与写侧全部归宿主:插件用 storage.set 写不到设置表。
  */
 
-/** 设置表面字段键;也是设置存储里的键,登记后不得改名 */
+/**
+ * 设置表面字段键;也是宿主设置存储里的键,须匹配宿主规则 ^[a-z][a-z0-9-]{0,63}$,
+ * 登记后不得改名。top-p 与 max-tokens 只用于设置表面,API 参数仍叫 topP 与 maxTokens。
+ */
 export const SETTINGS_KEY_ENABLED = 'enabled'
 export const SETTINGS_KEY_TEMPERATURE = 'temperature'
-export const SETTINGS_KEY_TOP_P = 'topP'
-export const SETTINGS_KEY_MAX_TOKENS = 'maxTokens'
+export const SETTINGS_KEY_TOP_P = 'top-p'
+export const SETTINGS_KEY_MAX_TOKENS = 'max-tokens'
 export const SETTINGS_KEY_STOP = 'stop'
 
 /**

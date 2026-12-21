@@ -298,8 +298,8 @@ test('deactivate 后可以重新激活并重新注册处理器', async () => {
 const DEFAULT_SETTINGS: Record<string, SettingValue> = {
   enabled: SETTINGS_DEFAULTS.enabled as boolean,
   temperature: SETTINGS_DEFAULTS.temperature as number,
-  topP: SETTINGS_DEFAULTS.topP as number,
-  maxTokens: SETTINGS_DEFAULTS.maxTokens as number,
+  'top-p': SETTINGS_DEFAULTS['top-p'] as number,
+  'max-tokens': SETTINGS_DEFAULTS['max-tokens'] as number,
   stop: SETTINGS_DEFAULTS.stop as string,
 }
 
@@ -308,8 +308,8 @@ test('resolveParameters: 设置值生效,开关打开且字段被改过时以设
     ...DEFAULT_SETTINGS,
     enabled: true,
     temperature: 0.3,
-    topP: 0.5,
-    maxTokens: 512,
+    'top-p': 0.5,
+    'max-tokens': 512,
     stop: 'END, DONE',
   }
 
@@ -360,7 +360,7 @@ test('resolveParameters: 设置值等于登记默认值按未改动处理,回落
   const values: Record<string, SettingValue> = {
     ...DEFAULT_SETTINGS,
     enabled: true,
-    maxTokens: SETTINGS_DEFAULTS.maxTokens as number,
+    'max-tokens': SETTINGS_DEFAULTS['max-tokens'] as number,
   }
   const imported: ParameterSet = { maxTokens: 2048 }
 
@@ -390,8 +390,8 @@ test('resolveParameters: 数值越界或类型不对时该字段回落导入值'
     ...DEFAULT_SETTINGS,
     enabled: true,
     temperature: 3,
-    topP: 'high',
-    maxTokens: 12.5,
+    'top-p': 'high',
+    'max-tokens': 12.5,
   }
   const imported: ParameterSet = { temperature: 0.7, topP: 0.9, maxTokens: 2048 }
 
@@ -420,11 +420,14 @@ test('stopFromText: 超过 4 条或单条超长整份拒绝', () => {
   assert.equal(stopFromText('x'.repeat(33)), null)
 })
 
+/** 与宿主 SETTING_KEY_PATTERN 同规则;不从宿主导入,保持本插件测试独立 */
+const HOST_SETTING_KEY_PATTERN = /^[a-z][a-z0-9-]{0,63}$/
+
 test('createSettingsDescriptor: 字段、边界与 zh/en 词条成对', () => {
   for (const locale of ['zh-CN', 'en-US'] as const) {
     const descriptor = createSettingsDescriptor(locale)
     const keys = descriptor.fields.map((field) => field.key)
-    assert.deepEqual(keys, ['enabled', 'temperature', 'topP', 'maxTokens', 'stop'])
+    assert.deepEqual(keys, ['enabled', 'temperature', 'top-p', 'max-tokens', 'stop'])
 
     const byKey = new Map(descriptor.fields.map((field) => [field.key, field]))
     assert.deepEqual(byKey.get('enabled'), {
@@ -435,15 +438,34 @@ test('createSettingsDescriptor: 字段、边界与 zh/en 词条成对', () => {
     })
     assert.equal(byKey.get('temperature')?.min, 0)
     assert.equal(byKey.get('temperature')?.max, 2)
-    assert.equal(byKey.get('topP')?.min, 0)
-    assert.equal(byKey.get('topP')?.max, 1)
-    assert.equal(byKey.get('maxTokens')?.min, 1)
-    assert.equal(byKey.get('maxTokens')?.max, 4096)
+    assert.equal(byKey.get('top-p')?.min, 0)
+    assert.equal(byKey.get('top-p')?.max, 1)
+    assert.equal(byKey.get('max-tokens')?.min, 1)
+    assert.equal(byKey.get('max-tokens')?.max, 4096)
     assert.equal(byKey.get('stop')?.maxLength, 200)
     for (const field of descriptor.fields) {
       assert.ok(typeof field.label === 'string' && field.label.length > 0)
       assert.ok(field.default !== undefined)
     }
+  }
+})
+
+test('createSettingsDescriptor: 所有字段键符合宿主规则且唯一', () => {
+  for (const locale of ['zh-CN', 'en-US'] as const) {
+    const keys = createSettingsDescriptor(locale).fields.map((field) => field.key)
+    for (const key of keys) {
+      assert.match(key, HOST_SETTING_KEY_PATTERN, `${locale}: ${key}`)
+    }
+    assert.equal(new Set(keys).size, keys.length, `${locale}: 字段键不得重复`)
+  }
+})
+
+test('createSettingsDescriptor: 不再登记含大写字母的旧设置键', () => {
+  for (const locale of ['zh-CN', 'en-US'] as const) {
+    const keys = createSettingsDescriptor(locale).fields.map((field) => field.key)
+    assert.equal(keys.includes('topP'), false)
+    assert.equal(keys.includes('maxTokens'), false)
+    assert.deepEqual(keys.filter((key) => /[A-Z]/.test(key)), [])
   }
 })
 
@@ -454,8 +476,8 @@ test('activate: 设置值生效,处理器按设置页取值进补丁', async () 
     ...DEFAULT_SETTINGS,
     enabled: true,
     temperature: 0.3,
-    topP: 0.5,
-    maxTokens: 512,
+    'top-p': 0.5,
+    'max-tokens': 512,
     stop: 'END, DONE',
   }
 

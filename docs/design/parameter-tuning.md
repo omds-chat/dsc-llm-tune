@@ -159,10 +159,11 @@ dsc-llm-tune 让用户直接设定 LLM 请求的常规参数:温度、top_p、ma
 |:---:|:---:|:---:|:---:|:---:|
 | `enabled` | switch | 开 / 关 | 关 | 启用设置页参数 / Use settings page values |
 | `temperature` | number | 0 到 2,步进 0.1 | `1` | 温度 temperature(0 到 2) / Temperature (0 to 2) |
-| `topP` | number | 0 到 1,步进 0.01 | `1` | top_p(0 到 1) / top_p (0 to 1) |
-| `maxTokens` | number | 1 到 4096,步进 1 | `4096` | 最大生成 token 数(1 到 4096) / Max tokens (1 to 4096) |
+| `top-p` | number | 0 到 1,步进 0.01 | `1` | top_p(0 到 1) / top_p (0 to 1) |
+| `max-tokens` | number | 1 到 4096,步进 1 | `4096` | 最大生成 token 数(1 到 4096) / Max tokens (1 to 4096) |
 | `stop` | text | 最多 200 字符 | `""`(留空) | 停止词,逗号分隔(最多 4 条) / Stop sequences, comma separated (up to 4) |
 
+- 字段键须匹配宿主规则 `^[a-z][a-z0-9-]{0,63}$`,因此设置表面用 kebab-case 的 `top-p`、`max-tokens`;参数文档、导入 JSON 与请求补丁仍用 API 字段名 `topP`、`maxTokens`,不随设置键改变。这两个大写键会被按上述规则校验的宿主拒绝,无法由宿主成功保存为可读设置;宿主只返回当前描述中的字段,插件不做旧设置键的兼容读取。
 - 数值边界与参数校验层(`src/tuning/params.ts`)共用同一组常量,两侧不会各自漂移;宿主写侧按 min/max 校验,越界值写不进设置表。
 - 登记默认值不是预设:引擎要求非 secret 字段必须给 default,而本插件不提供预设,三个数值取 DeepSeek API 的默认口径,开关默认关、停止词默认留空。默认值在请求前只承担「未被用户改动」的哨兵职责,见 6.3;用户不改字段,默认值就不会进补丁。
 - 设置页里停止词是一个逗号分隔的文本框:按逗号切分、每条去首尾空白、空条目丢弃、重复项保留第一份;超过 4 条或某条超过 32 个字符时该字段按未设定处理。要保留空白字符的停止词(例如换行、空格串),请走导入入口,那里的数组形状按原样保留。
