@@ -193,6 +193,7 @@ dsc-llm-tune/
 |:---:|:---:|
 | Node.js | 18 或更高版本;跑测试需要 22.18 或更高版本(内置类型剥离) |
 | pnpm | 12 或更高版本 |
+| OpenSSL | 3.0 或更高版本,仅启用作者签名时需要 |
 | 产物目标浏览器 | Chrome 105、Edge 105、Safari 16、Firefox 110 |
 
 pnpm 12 默认不执行依赖的安装脚本,仓库里的 `pnpm-workspace.yaml` 通过 `allowBuilds` 显式允许 esbuild 的构建脚本,请不要删除这个文件。
@@ -237,6 +238,17 @@ dist/
 | `MUST_PLUSH_WITH_PACKAGE` | 空文件,表示该目录内容必须随包分发 |
 
 文件名按约定原样保留,`MUST_PLUSH_WITH_PACKAGE` 的拼写不要改成 `PUSH`。构建结束时脚本会打印每个产物的大小、压缩开关与体积,并检查 `dist/` 里没有预期之外的文件;文本产物按 LF 落盘,若检测到 CR 字节直接报错。
+
+### 可选作者签名
+
+默认不启用作者签名,也不产出任何签名文件;未启用时 `dist/` 仍只有上表三个文件,产物与只打包时逐字节一致。需要作者签名时,在进程环境中设置以下变量后运行构建:
+
+| 环境变量 | 取值 | 说明 |
+|:---:|:---:|:---:|
+| `AUTHOR_SIGN_ENABLE` | `true` | 只有 `true` 才启用(忽略大小写与首尾空格),其他取值视为关闭 |
+| `AUTHOR_SIGN_PRIVATE_KEY` | Ed25519 PKCS#8 PEM | 私钥内容(换行可写成字面量 `\n`)或私钥文件路径(相对仓库根目录) |
+
+启用后需要 OpenSSL 3.0 或更高版本(可用 `OPENSSL_BIN` 指定可执行文件)。构建在 `plugin.js` 落盘后用 OpenSSL 对原始字节生成裸公钥分离签名 `dist/plugin.js.author.sig`(64 字节二进制),并导出由私钥推导的 `dist/author_pub.pem`,再用公钥自验。私钥缺失、不可读、不是 PKCS#8 PEM 或不是 Ed25519 私钥,以及任何签名或自检失败都会让构建直接失败,不会静默跳过。签名只覆盖 `plugin.js`,不产出 `meta.json.author.sig`。环境变量只从进程环境读取,不读取仓库 `.env`。
 
 ## meta.json 生成规则
 
@@ -313,11 +325,12 @@ dist/
 
 ### dist 多出或少了一个文件
 
-构建脚本会清空 `dist/` 并校验产物清单,只允许 `meta.json`、`plugin.js` 与 `MUST_PLUSH_WITH_PACKAGE`。出现其他文件说明源码用了动态 `import()` 或引入了需要单独输出的资源。
+构建脚本会清空 `dist/` 并校验产物清单,只允许 `meta.json`、`plugin.js` 与 `MUST_PLUSH_WITH_PACKAGE`,以及启用作者签名时的 `plugin.js.author.sig` 与 `author_pub.pem`。出现其他文件说明源码用了动态 `import()` 或引入了需要单独输出的资源。
 
 ## 发布
 
 - 交付 `dist/` 整个目录,不要只交付 `plugin.js`:`meta.json` 是市场识别插件的依据,`MUST_PLUSH_WITH_PACKAGE` 表明该目录必须随包分发。
+- 启用作者签名时,连同 `plugin.js.author.sig` 与 `author_pub.pem` 一起交付,并把 `author_pub.pem` 交给插件合集放到 `plugins/<作者>/author_pub.pem`。
 - 目录结构与 `meta.json` 的字段名不要改动,市场与合集按约定解析。
 - 产物托管在支持 `https` 的静态站点或 CDN 上,保持地址稳定;宿主安装时用 `fetch` 取字节,托管方需返回 `Access-Control-Allow-Origin`。
 - 发布前在浏览器控制台执行一次 `import('https://你的地址/plugin.js')`,确认没有语法错误与缺失依赖。

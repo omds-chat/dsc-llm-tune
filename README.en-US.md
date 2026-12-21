@@ -195,6 +195,7 @@ dsc-llm-tune/
 |:---:|:---:|
 | Node.js | 18 or newer; tests need 22.18 or newer (built-in type stripping) |
 | pnpm | 12 or newer |
+| OpenSSL | 3.0 or newer, needed only for optional author signing |
 | Bundle targets | Chrome 105, Edge 105, Safari 16, Firefox 110 |
 
 pnpm 12 does not run dependency install scripts by default; `pnpm-workspace.yaml` allows the esbuild build script explicitly. Do not remove that file.
@@ -239,6 +240,17 @@ dist/
 | `MUST_PLUSH_WITH_PACKAGE` | Empty file meaning the directory must ship as a whole |
 
 Keep the file names as they are, including the `MUST_PLUSH_WITH_PACKAGE` spelling. At the end the build prints each artifact size, the minify switch and the total size, and rejects unexpected files in `dist/`. Text artifacts are written as LF; a CR byte fails the build.
+
+### Optional author signing
+
+Author signing is off by default and produces no signature files; while disabled, `dist/` contains only the three files above and the artifacts are byte-for-byte identical to a plain build. To sign, set the following environment variables for the build process:
+
+| Environment variable | Value | Notes |
+|:---:|:---:|:---:|
+| `AUTHOR_SIGN_ENABLE` | `true` | Only `true` enables signing (case-insensitive, surrounding whitespace ignored); any other value means off |
+| `AUTHOR_SIGN_PRIVATE_KEY` | Ed25519 PKCS#8 PEM | The private key contents (line breaks may be written as literal `\n`) or a private key file path relative to the repository root |
+
+Signing needs OpenSSL 3.0 or newer; set `OPENSSL_BIN` to point at the executable. After `plugin.js` is written, the build uses OpenSSL to make a naked-public-key detached signature over its raw bytes, writes `dist/plugin.js.author.sig` (64 binary bytes) and the public key `dist/author_pub.pem` derived from the private key, then verifies the signature with that public key. A missing, unreadable, non-PKCS#8 or non-Ed25519 private key, or any signing or self-check failure, fails the build instead of being skipped silently. Only `plugin.js` is signed, and no `meta.json.author.sig` is produced. The variables are read from the process environment only; the repository `.env` is not loaded.
 
 ## How meta.json is generated
 
@@ -313,11 +325,12 @@ That is by design: both rewrite the sampling parameters of the same request, so 
 
 ### An unexpected file appears in dist
 
-The build clears `dist/` and validates the artifact list, allowing only `meta.json`, `plugin.js` and `MUST_PLUSH_WITH_PACKAGE`. Anything else means the sources use a dynamic `import()` or pull in an asset that needs its own output.
+The build clears `dist/` and validates the artifact list, allowing only `meta.json`, `plugin.js` and `MUST_PLUSH_WITH_PACKAGE`, plus `plugin.js.author.sig` and `author_pub.pem` when author signing is enabled. Anything else means the sources use a dynamic `import()` or pull in an asset that needs its own output.
 
 ## Release
 
 - Ship the whole `dist/` directory, not just `plugin.js`: `meta.json` is how the market identifies the plugin and `MUST_PLUSH_WITH_PACKAGE` marks the directory as a unit.
+- When author signing is enabled, ship `plugin.js.author.sig` and `author_pub.pem` together with the package, and hand `author_pub.pem` to the plugin collection for `plugins/<author>/author_pub.pem`.
 - Keep the directory layout and the `meta.json` field names; the market and the collection parse them by convention.
 - Host the artifacts on an HTTPS static site or CDN with a stable URL. The host fetches the bytes, so the host must send `Access-Control-Allow-Origin`.
 - Before releasing, run `import('https://your-host/plugin.js')` in a browser console to confirm there are no syntax errors or missing dependencies.

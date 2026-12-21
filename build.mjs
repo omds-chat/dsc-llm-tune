@@ -1,4 +1,7 @@
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { rmSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -11,15 +14,53 @@ const PLUGIN_FILE = 'plugin.js'
 const META_FILE = 'meta.json'
 const MARKER_FILE = 'MUST_PLUSH_WITH_PACKAGE'
 
+/** 作者分离签名后缀:与被签名文件同名,追加该后缀 */
+const AUTHOR_SIG_SUFFIX = '.author.sig'
+/** 作者公钥文件名,仅在启用作者签名时产出,交给插件合集 */
+const AUTHOR_PUB_FILE = 'author_pub.pem'
+/**
+ * 需要作者签名的产物,按固定顺序处理。
+ * 只签 plugin.js:meta.json 的完整性由插件合集的三层哈希清单覆盖。
+ */
+const AUTHOR_SIGNED_FILES = [PLUGIN_FILE]
+
+/** Ed25519 签名长度固定为 64 字节 */
+const ED25519_SIGNATURE_BYTES = 64
+
+const SIGN_ENABLE_VAR = 'AUTHOR_SIGN_ENABLE'
+const SIGN_KEY_VAR = 'AUTHOR_SIGN_PRIVATE_KEY'
+
+/** openssl 可执行文件,可用 OPENSSL_BIN 覆盖 */
+const OPENSSL_BIN = process.env.OPENSSL_BIN || 'openssl'
+/** pkeyutl -rawin 需要 OpenSSL 3.0 及以上 */
+const MIN_OPENSSL_MAJOR = 3
+
 // 浏览器目标与 dsc 宿主支持的版本保持一致
 const target = ['chrome105', 'edge105', 'safari16', 'firefox110']
 
 // 默认行压缩,--no-minify 关闭
 const minify = !process.argv.includes('--no-minify')
 
-/* ---------- 退出 ---------- */
+/* ---------- 退出与临时文件 ---------- */
+
+// 临时文件(私钥副本、临时目录)集中登记,任何退出路径都会清理
+const tempPaths = []
+
+const cleanupTemp = () => {
+  for (const target of tempPaths.splice(0)) {
+    try {
+      rmSync(target, { recursive: true, force: true })
+    } catch {
+      // 清理失败不覆盖原始报错
+    }
+  }
+}
+
+// 异常退出时兜底清理临时私钥副本
+process.once('exit', cleanupTemp)
 
 const die = (message) => {
+  cleanupTemp()
   console.error('构建失败: ' + message)
   process.exit(1)
 }
@@ -128,6 +169,134 @@ const validateMeta = (meta) => {
   return errors
 }
 
+/* ---------- openssl 子进程 ---------- */
+
+const firstLines = (text, count = 3) => String(text || '')
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .slice(0, count)
+  .join(' ')
+
+const opensslMissing = () =>
+  '无法执行 ' + OPENSSL_BIN + ',请先安装 OpenSSL ' + MIN_OPENSSL_MAJOR + '.0 及以上,并确认它在 PATH 中(可用 OPENSSL_BIN 指定路径)'
+
+/** 执行 openssl,返回结果而不抛错,便于按场景给出可读提示 */
+const tryOpenssl = (args) => {
+  const result = spawnSync(OPENSSL_BIN, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (result.error) {
+    if (result.error.code === 'ENOENT') die(opensslMissing())
+    return { ok: false, stdout: '', stderr: result.error.message }
+  }
+  return { ok: result.status === 0, stdout: String(result.stdout || ''), stderr: String(result.stderr || '') }
+}
+
+const runOpenssl = (args, label) => {
+  const result = tryOpenssl(args)
+  if (result.ok) return result.stdout
+  const detail = firstLines(result.stderr) || firstLines(result.stdout)
+  die(label + ' 失败' + (detail === '' ? '' : ':' + detail))
+}
+
+const requireOpenssl = () => {
+  const text = runOpenssl(['version'], 'openssl version').trim()
+  const matched = text.match(/OpenSSL\s+(\d+)\.(\d+)\.(\d+)/)
+  if (!matched) die('无法解析 OpenSSL 版本输出: ' + text)
+  if (Number(matched[1]) < MIN_OPENSSL_MAJOR) {
+    die('需要 OpenSSL ' + MIN_OPENSSL_MAJOR + '.0 及以上,当前为 ' + text)
+  }
+  return text
+}
+
+/* ---------- 作者签名:裸公钥分离签名,Ed25519 ---------- */
+
+const signEnabled = () => (process.env[SIGN_ENABLE_VAR] ?? '').trim().toLowerCase() === 'true'
+
+/**
+ * 把 AUTHOR_SIGN_PRIVATE_KEY 落到临时文件并确认它是 Ed25519 私钥。
+ * 取值可以是 PKCS#8 PEM 内容,也可以是私钥文件路径。
+ */
+const prepareAuthorKey = async () => {
+  const raw = (process.env[SIGN_KEY_VAR] ?? '').trim()
+  if (raw === '') {
+    die(SIGN_ENABLE_VAR + '=true 时必须提供 ' + SIGN_KEY_VAR + '(Ed25519 PKCS#8 PEM 私钥或私钥文件路径),不允许静默跳过')
+  }
+
+  // 环境变量里写成一行的 PEM 会把换行写成字面量 \n
+  let pem = raw.replace(/\\n/g, '\n')
+  if (!pem.includes('-----BEGIN')) {
+    const keyPath = path.resolve(root, pem.trim())
+    try {
+      pem = await readFile(keyPath, 'utf8')
+    } catch (error) {
+      die('无法读取私钥文件 ' + keyPath + ': ' + error.message)
+    }
+    pem = pem.replace(/\\n/g, '\n')
+  }
+  if (!pem.includes('-----BEGIN PRIVATE KEY-----')) {
+    die(SIGN_KEY_VAR + ' 必须是 PKCS#8 PEM 私钥,应以 -----BEGIN PRIVATE KEY----- 开头')
+  }
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsc-author-key-'))
+  tempPaths.push(dir)
+  const keyPath = path.join(dir, 'author_secret.pem')
+  await writeFile(keyPath, pem.endsWith('\n') ? pem : pem + '\n', { encoding: 'utf8', mode: 0o600 })
+
+  const described = tryOpenssl(['pkey', '-in', keyPath, '-noout', '-text'])
+  if (!described.ok) {
+    die(SIGN_KEY_VAR + ' 无法解析为 PEM 私钥:' + (firstLines(described.stderr) || 'openssl pkey 执行失败'))
+  }
+  const headline = (described.stdout.split(/\r?\n/)[0] || '').trim()
+  if (!/^ED25519 Private-Key:/i.test(headline)) {
+    die(
+      SIGN_KEY_VAR + ' 必须是 Ed25519 私钥,当前私钥类型为「' + (headline === '' ? '未知' : headline) + '」。'
+      + '生成 Ed25519 密钥对:openssl genpkey -algorithm ed25519 -out author_secret.pem',
+    )
+  }
+
+  return { keyPath }
+}
+
+/** 导出作者公钥,交给插件合集的 plugins/<作者>/author_pub.pem */
+const exportAuthorPublicKey = async (keyPath, pubPath) => {
+  runOpenssl(['pkey', '-in', keyPath, '-pubout', '-out', pubPath], '导出作者公钥')
+  const bytes = toLf(await readFile(pubPath, 'utf8'))
+  assertLf(bytes, AUTHOR_PUB_FILE)
+  await writeFile(pubPath, bytes)
+}
+
+/**
+ * 对单个产物生成 <文件>.author.sig,并用推导出的公钥自检。
+ * 签名对象是落盘后的原始字节,不做任何换行规范化。
+ */
+const signAuthorFile = async (keyPath, pubPath, name) => {
+  const filePath = path.join(distDir, name)
+  const sigPath = filePath + AUTHOR_SIG_SUFFIX
+
+  runOpenssl(
+    ['pkeyutl', '-sign', '-rawin', '-inkey', keyPath, '-in', filePath, '-out', sigPath],
+    '为 ' + name + ' 生成作者签名',
+  )
+
+  const info = await stat(sigPath).catch(() => null)
+  if (info === null) die('openssl 未生成签名文件: ' + sigPath)
+  if (info.size !== ED25519_SIGNATURE_BYTES) {
+    die(sigPath + ' 长度为 ' + info.size + ' 字节,Ed25519 签名应为 ' + ED25519_SIGNATURE_BYTES + ' 字节')
+  }
+
+  const verified = tryOpenssl(
+    ['pkeyutl', '-verify', '-pubin', '-inkey', pubPath, '-rawin', '-in', filePath, '-sigfile', sigPath],
+  )
+  if (!verified.ok) {
+    die(
+      '自检失败:' + name + ' 的作者签名无法用推导出的公钥验证通过。'
+      + (firstLines(verified.stderr) || firstLines(verified.stdout)),
+    )
+  }
+
+  return { name, sigName: name + AUTHOR_SIG_SUFFIX, size: info.size }
+}
+
 /* ---------- 构建 ---------- */
 
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
@@ -136,6 +305,14 @@ const meta = buildMeta(pkg)
 const metaErrors = validateMeta(meta)
 if (metaErrors.length > 0) {
   die('生成的 meta.json 不符合 schema:\n  - ' + metaErrors.join('\n  - '))
+}
+
+// 启用作者签名时先取私钥:密钥不可用时在产出任何文件之前退出
+const signed = signEnabled()
+let authorKey = null
+if (signed) {
+  requireOpenssl()
+  authorKey = await prepareAuthorKey()
 }
 
 // 打包前清空 dist,避免残留旧产物
@@ -170,12 +347,29 @@ await writeFile(path.join(distDir, META_FILE), metaBytes)
 
 await writeFile(path.join(distDir, MARKER_FILE), Buffer.alloc(0))
 
+// 作者签名:所有产物落盘之后逐文件签名并自检
+const signatures = []
+if (signed) {
+  const pubPath = path.join(distDir, AUTHOR_PUB_FILE)
+  await exportAuthorPublicKey(authorKey.keyPath, pubPath)
+  for (const name of AUTHOR_SIGNED_FILES) {
+    signatures.push(await signAuthorFile(authorKey.keyPath, pubPath, name))
+  }
+}
+cleanupTemp()
+
 /* ---------- 产物校验与摘要 ---------- */
 
 const entries = (await readdir(distDir)).sort()
-const expected = [MARKER_FILE, META_FILE, PLUGIN_FILE].sort()
-for (const name of expected) {
+const required = [MARKER_FILE, META_FILE, PLUGIN_FILE]
+for (const name of required) {
   if (!entries.includes(name)) die('产物缺失: ' + name)
+}
+const expected = signed
+  ? [...required, AUTHOR_PUB_FILE, ...AUTHOR_SIGNED_FILES.map((name) => name + AUTHOR_SIG_SUFFIX)].sort()
+  : [...required].sort()
+for (const name of expected) {
+  if (!entries.includes(name)) die('已启用作者签名但没有产出 ' + name)
 }
 for (const name of entries) {
   if (!expected.includes(name)) die('dist 出现预期之外的产物: ' + name)
@@ -190,5 +384,12 @@ for (const name of entries) {
   console.log('  ' + name + '  ' + info.size + ' 字节')
 }
 console.log('行压缩: ' + (minify ? '开启' : '关闭'))
-console.log('换行: LF(文本产物)')
+console.log('作者签名: ' + (signed
+  ? '已启用,' + signatures.map((item) => item.sigName).join(' 与 ') + ' 已用推导出的公钥自检通过'
+  : '未启用,不产出 ' + AUTHOR_SIG_SUFFIX + ' 与 ' + AUTHOR_PUB_FILE))
+console.log('换行: LF(文本产物),' + AUTHOR_SIG_SUFFIX + ' 为二进制签名文件')
 console.log('体积: ' + pluginInfo.size + ' 字节 (' + (pluginInfo.size / 1024).toFixed(2) + ' KB),meta ' + metaInfo.size + ' 字节')
+
+if (signed) {
+  console.log('公钥交付: 把 dist/' + AUTHOR_PUB_FILE + ' 交给插件合集,放到 plugins/<作者>/' + AUTHOR_PUB_FILE)
+}
