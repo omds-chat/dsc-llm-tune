@@ -14,7 +14,7 @@ import type { PluginManifest } from './types.js'
 export const manifest: PluginManifest = {
   id: 'dsc-llm-tune',
   name: 'LLM Tune',
-  version: '0.1.0',
+  version: '0.1.1',
   engines: '^1.0.0',
   conflicts: ['dsc-humanize'],
   capabilities: ['notify', 'plugins:storage', 'chat:request', 'settings:locale', 'settings:surface'],
