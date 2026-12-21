@@ -34,7 +34,7 @@ export interface PluginManifest {
   engines?: string
   /** 依赖的插件 id,安装时须已存在,激活时须已激活 */
   dependencies?: string[]
-  /** 冲突的插件 id,同时安装会被拒绝 */
+  /** 冲突的插件 id;安装期与启用期都按两个方向检出,不拒绝安装 */
   conflicts?: string[]
   capabilities: DscCapability[]
   mounts?: DscMount[]

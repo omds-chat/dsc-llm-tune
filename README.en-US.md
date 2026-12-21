@@ -4,7 +4,7 @@
 
 dsc-llm-tune is a dsc plugin that hands the common LLM request parameters straight to you: temperature, top_p, max_tokens and stop sequences. The plugin ships no presets and does not decide what value fits which scenario: whatever value you set goes into the request, and when you set nothing the request is left untouched.
 
-One request should not have its sampling parameters decided by two plugins, so dsc-llm-tune is mutually exclusive with dsc-humanize: both request `chat:request` and both declare `chat:before-request`, so installing them together would let their patches overwrite each other in registration order. Each side declares the conflict in its own manifest, and this repository owns its side.
+One request should not have its sampling parameters decided by two plugins, so dsc-llm-tune is mutually exclusive with dsc-humanize: both request `chat:request` and both declare `chat:before-request`, so enabling them together would let their patches overwrite each other in registration order. Each side declares the conflict in its own manifest, and this repository owns its side. The host does not reject the installation because of a conflict: both plugins can be installed, but they never run at the same time. When the other plugin is enabled, the newly installed plugin stays disabled and the conflict enters the pending-conflict list for the user to choose which one to keep in the plugin panel.
 
 The plugin is eventually collected by dsc-inner-plugin. This repository is the skeleton plus a working implementation: parameters are set in the host plugin settings page (the master switch defaults to off) with the JSON import kept as the compatibility path; the reasoning is recorded in [docs/design/parameter-tuning.md](docs/design/parameter-tuning.md).
 
@@ -127,10 +127,10 @@ clearParameters()
 | Why | Both rewrite the sampling parameters of the same request; patches are merged in registration order and later scalars win, so the effective value would be unpredictable |
 | This side | `conflicts: ['dsc-humanize']` in [src/manifest.ts](src/manifest.ts) |
 | Other side | dsc-humanize must declare `dsc-llm-tune` in its own manifest; that repository owns it |
-| Host behaviour | Installing both is rejected, judged from the `conflicts` field |
+| Host behaviour | The installation is not rejected; the `conflicts` field is checked in both directions. If the other plugin is enabled, the new plugin stays disabled and the conflict is recorded as pending; if all conflicting plugins are disabled, only a warning is issued and the new plugin activates normally. Enabling a plugin that conflicts with a running one disables every enabled plugin involved and records the pending conflict for the user to choose which one to keep in the plugin panel |
 | Scope | Sampling parameters only; prompts stay with dsc-humanize |
 
-Use dsc-humanize when you need assistant shape and prompt authoring, and this plugin when you need precise sampling parameters. Switch between them instead of installing both.
+Use dsc-humanize when you need assistant shape and prompt authoring, and this plugin when you need precise sampling parameters. Switch between them instead of enabling both.
 
 ## Specs and schemas
 
@@ -286,7 +286,7 @@ The manifest lives in [src/manifest.ts](src/manifest.ts) and is re-exported by [
 
 - `id` is globally unique and defines the storage namespace; changing it means installed instances do not migrate.
 - `chat:request` and the `chat:before-request` mount must both be present: registering a handler throws `PluginCapabilityError` when either is missing.
-- `conflicts` must match the dsc-humanize manifest; changing one side only removes the exclusion.
+- `conflicts` must match the dsc-humanize manifest; the host checks conflicts in both directions, so a one-sided declaration still takes effect, but both sides should keep the declaration.
 - Field rules are specified in [specs/plugin-develop-spec.md](specs/plugin-develop-spec.md); validate a manifest with `node scripts/validate-specs.mjs <manifest file>`.
 
 ## Capabilities
@@ -319,9 +319,9 @@ Check in order:
 
 Typical causes are `paramsVersion` not equal to `1`, underscore field names such as `top_p` or `max_tokens`, out-of-range numbers, or a `stop` array with more than 4 entries or an entry longer than 32 characters. The log reports the error code and field path; fix the whole document and import it again, since no partial result is kept.
 
-### Installing alongside dsc-humanize is rejected
+### What happens when dsc-humanize and this plugin are both installed
 
-That is by design: both rewrite the sampling parameters of the same request, so enabling both would let one overwrite the other. Uninstall one before installing the other; use dsc-humanize when you need assistant shape and prompt authoring.
+The installation is not rejected: both plugins can be installed, but they never run at the same time. If the other plugin is enabled, the new plugin stays disabled and the conflict is recorded as pending so the user can choose which one to keep in the plugin panel; if the other plugin is disabled, only a warning is issued and the new plugin activates normally. Enabling a plugin that conflicts with a running one disables all enabled plugins involved and records the pending conflict for the user to choose which one to keep. Both rewrite the sampling parameters of the same request; use dsc-humanize when you need assistant shape and prompt authoring.
 
 ### An unexpected file appears in dist
 
