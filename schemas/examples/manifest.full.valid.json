@@ -25,7 +25,9 @@
   ],
   "mounts": [
     "session:changed",
-    "chat:before-request"
+    "chat:before-request",
+    "ui:slot-action",
+    "ui:slot-data"
   ],
   "slots": [
     "nav.panel",

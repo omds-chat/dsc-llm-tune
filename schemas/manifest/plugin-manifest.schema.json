@@ -27,7 +27,7 @@
     },
     "conflicts": {
       "$ref": "#/$defs/pluginIdList",
-      "description": "冲突的插件 id,同时安装会被拒绝"
+      "description": "冲突的插件 id;安装期与启用期都按两个方向检出,安装不因冲突被拒绝,处置见 specs/plugin-runtime-spec.md 3"
     },
     "capabilities": {
       "type": "array",
@@ -39,7 +39,7 @@
     },
     "mounts": {
       "type": "array",
-      "description": "订阅的挂载点,不得重复;可选 session:changed 与 chat:before-request,未知挂载点按 unknown-mount 拒绝",
+      "description": "订阅的挂载点,不得重复;取自引擎的挂载点枚举 MOUNT_POINTS:session:changed、chat:before-request、ui:slot-action 与 ui:slot-data。其中 ui:slot-action 与 ui:slot-data 是旧版槽位处理器挂载点的残留,仅保留取值兼容,不产生授权效果;槽位授权由 ui:slot 与 slots 白名单逐槽位判定。未知挂载点按 unknown-mount 拒绝",
       "items": {
         "$ref": "#/$defs/mount"
       },
@@ -130,7 +130,9 @@
       "type": "string",
       "enum": [
         "session:changed",
-        "chat:before-request"
+        "chat:before-request",
+        "ui:slot-action",
+        "ui:slot-data"
       ]
     },
     "slot": {
@@ -146,7 +148,10 @@
         "composer.notice",
         "overlay.notice",
         "message.actions",
-        "menu.item"
+        "menu.item",
+        "message.user-actions",
+        "conversation.header.actions",
+        "message.card"
       ]
     },
     "asset": {

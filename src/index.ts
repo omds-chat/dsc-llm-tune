@@ -10,15 +10,18 @@ import {
 } from './host/settings.js'
 import type { SettingsLocale } from './host/settings.js'
 import { manifest } from './manifest.js'
+import { buildParameterCardDescriptor, buildParameterCardModel, PARAMETER_CARD_ID, PARAMETER_CARD_SLOT } from './slots/parameter-card.js'
+import type { ParameterCardInput } from './slots/parameter-card.js'
 import { readParameters } from './tuning/params.js'
 import type { ParameterError, ParameterSet } from './tuning/params.js'
-import type { PluginContext, PluginSettingsApi, PluginStorageApi, SettingValue } from './types.js'
+import type { PluginContext, PluginSettingsApi, PluginStorageApi, PluginUiApi, SettingValue } from './types.js'
 
 export { manifest }
 export * from './tuning/params.js'
 export * from './host/store.js'
 export * from './host/request-patch.js'
 export * from './host/settings.js'
+export * from './slots/parameter-card.js'
 
 // 首次激活提示使用的宿主文案键,取自宿主 i18n 的既有键,插件不自造文案
 const INSTALL_NOTICE_KEY = 'pluginInstallDone'
@@ -184,20 +187,36 @@ export const clearParameters = (): boolean => {
  * 宿主过旧没有 settings 成员、语言读取或登记失败时都不阻断激活,参数回落导入入口。
  * 标签按激活时的宿主语言定型,之后切换语言需要重新激活才能换词。
  */
-const registerSettingsSurface = async (): Promise<void> => {
+const registerSettingsSurface = async (): Promise<SettingsLocale> => {
   const api = settingsApi
   if (!api || typeof api.register !== 'function' || typeof api.locale !== 'function') {
     log('宿主未提供设置表面,参数只从导入入口装配')
-    return
+    return 'zh-CN'
   }
 
+  let locale: SettingsLocale = 'zh-CN'
   try {
-    const locale: SettingsLocale = (await api.locale()) === 'en-US' ? 'en-US' : 'zh-CN'
+    locale = (await api.locale()) === 'en-US' ? 'en-US' : 'zh-CN'
     api.register(createSettingsDescriptor(locale))
     log('已登记设置表面,字段标签按宿主语言 ' + locale + ' 渲染')
+    return locale
   } catch (error) {
     log('登记设置表面失败,参数只从导入入口装配: ' + describeError(error))
+    return locale
   }
+}
+
+/** 读取设置页当前值;未申请能力、旧宿主或读取抛错时返回 null,由调用方回落导入参数 */
+const readSettingsValues = (): Record<string, SettingValue> | null => {
+  const api = settingsApi
+  if (api && typeof api.values === 'function') {
+    try {
+      return api.values()
+    } catch (error) {
+      log('读取设置值失败,回落导入参数: ' + describeError(error))
+    }
+  }
+  return null
 }
 
 /**
@@ -206,17 +225,47 @@ const registerSettingsSurface = async (): Promise<void> => {
  * settings.values() 是同步只读调用,每次请求读一次,用户在设置页保存后无需
  * 重新激活即可生效;读取抛错(例如触发限流)只写日志并回落导入值,不阻断请求。
  */
-const resolveCurrentParameters = (): ParameterSet | null => {
-  let settingsValues: Record<string, SettingValue> | null = null
-  const api = settingsApi
-  if (api && typeof api.values === 'function') {
-    try {
-      settingsValues = api.values()
-    } catch (error) {
-      log('读取设置值失败,回落导入参数: ' + describeError(error))
-    }
+const resolveCurrentParameters = (): ParameterSet | null =>
+  resolveParameters(readSettingsValues(), activeParams)
+
+/** 当前参数卡片的输入:复用请求前的设置页读取与导入层参数,不另建一份状态 */
+const parameterCardInput = (locale: SettingsLocale): ParameterCardInput => ({
+  locale,
+  settingsValues: readSettingsValues(),
+  imported: activeParams,
+})
+
+/**
+ * 登记 message.card 只读参数摘要;旧宿主没有 ui:slot 或拒绝新槽位时只记日志。
+ * 宿主支持 onSlotData 时每次索取都重新读取当前生效参数;没有时保留登记时的静态摘要。
+ * 本卡片不声明动作,因此不登记 onSlotAction。
+ */
+const registerParameterCard = (ui: PluginUiApi, locale: SettingsLocale): void => {
+  if (typeof ui.registerSlot !== 'function') {
+    log('宿主没有 ui:slot 能力,当前参数卡片不可用')
+    return
   }
-  return resolveParameters(settingsValues, activeParams)
+
+  try {
+    ui.registerSlot(PARAMETER_CARD_SLOT, buildParameterCardDescriptor(parameterCardInput(locale)))
+  } catch (error) {
+    log('登记当前参数卡片失败,不影响既有功能: ' + describeError(error))
+    return
+  }
+  log('已登记当前参数卡片(' + PARAMETER_CARD_SLOT + '): ' + PARAMETER_CARD_ID)
+
+  if (typeof ui.onSlotData !== 'function') {
+    log('宿主没有 onSlotData,当前参数卡片只显示登记时的摘要')
+    return
+  }
+  try {
+    ui.onSlotData(PARAMETER_CARD_SLOT, (slot, id) => {
+      if (slot !== PARAMETER_CARD_SLOT || id !== PARAMETER_CARD_ID) return null
+      return buildParameterCardModel(parameterCardInput(locale))
+    })
+  } catch (error) {
+    log('登记当前参数卡片数据刷新失败,保留静态摘要: ' + describeError(error))
+  }
 }
 
 /**
@@ -240,9 +289,10 @@ export const activate = async (context: PluginContext): Promise<void> => {
     + ', conflicts ' + (conflicts.length === 0 ? 'none' : conflicts.join(', ')),
   )
 
-  // 先登记设置表面再装配导入参数:两条取值路径互不依赖,顺序只影响激活日志的先后
-  await registerSettingsSurface()
+  // 先取得宿主语言并登记设置表面,再装配导入参数;两者齐备后登记参数卡片
+  const locale = await registerSettingsSurface()
   loadStoredParameters()
+  registerParameterCard(context.ui, locale)
 
   releaseRequestHandler = context.chat.onBeforeRequest(
     createBeforeRequestHandler({

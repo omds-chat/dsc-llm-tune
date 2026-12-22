@@ -153,6 +153,8 @@ dsc-llm-tune 让用户直接设定 LLM 请求的常规参数:温度、top_p、ma
 
 清单因此新增两项申请:`settings:surface`(登记与读值)与 `settings:locale`(读宿主语言,给字段标签选词,见 6.4)。
 
+alpha.4 另在清单申请 `ui:slot` 并只声明 `message.card` 槽位,把当前生效的采样参数做成末条 assistant 消息上的只读摘要卡,见 6.6。
+
 ### 6.2 登记的字段描述
 
 | 字段键 | 类型 | 取值范围 | 登记默认值 | 标签(zh / en) |
@@ -203,7 +205,21 @@ dsc-llm-tune 让用户直接设定 LLM 请求的常规参数:温度、top_p、ma
 
 导入值只在设置页没有覆盖值的字段上生效(见 6.3),两条路径不冲突。
 
-### 6.6 未定稿
+### 6.6 消息卡片摘要(alpha.4 UI 槽位)
+
+宿主 1.3.0 提供声明式 `message.card`:插件只交标题、正文与可选动作,渲染、样式与消息定位归宿主。本插件用它做只读观测入口,不新增写路径。
+
+| 项 | 口径 |
+|:---:|:---:|
+| 清单 | `capabilities` 加 `ui:slot`, `slots: ['message.card']`; `mounts` 保留旧版 `ui:slot-data` 以兼容旧宿主,1.3.0 的槽位授权只按 `ui:slot` 与 `slots` 白名单逐位置判定 |
+| 描述 | `id: 'llm-tune-parameters'`、`key: 'assistant'`、`when: 'last-message'`、`order: 50`;标题与正文用激活时 `settings.locale()` 的语言,不声明动作 `items` |
+| 取值 | 卡片数据处理器 `onSlotData` 只接受 `message.card` 与 `llm-tune-parameters`,每次索取时复用请求前同一份 `readSettingsValues` 与 `resolveParameters` 读取当前设置页值与导入层参数;登记时的静态描述也在存储装配完成后生成 |
+| 展示 | 温度、`top_p`、`max_tokens`、停止词逐项列出;未设置字段写「未设置 / not set」,停止词用 JSON 字符串转义保留换行等字符。来源行明确区分设置页未启用、已启用但无覆盖值、部分字段沿用导入参数、完全由设置页生效与两侧皆无;两侧皆无时明确请求保持原样,不把登记默认值当成生效值,也不展示密钥或设置原值 |
+| 降级 | 宿主没有 `registerSlot`、登记被拒或 `onSlotData` 登记失败时只写插件日志,不阻断激活、请求补丁、设置页与导入入口;没有 `onSlotData` 时保留登记时的静态摘要。卡片没有动作,因此不登记 `onSlotAction` |
+
+选择 `message.card` 的理由:参数摘要本来就依附于一条已发出的请求与助手回复,放在末条 assistant 消息上可在用户看到回答时核对当时生效的采样设置;卡片没有交互需求,不需要工具条或设置页入口,也不应引入控件或弹窗。
+
+### 6.7 未定稿
 
 | 编号 | 待定问题 | 现状 | 影响 |
 |:---:|:---:|:---:|:---:|

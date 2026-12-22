@@ -1,7 +1,9 @@
 /**
  * dsc 插件契约的精简类型声明。
  *
- * 这份声明是契约的本地副本,只覆盖本插件用到的字段与能力对象。
+ * 这份声明是契约的本地精简副本,对齐 dsc-plugin-template 的 spec_version 1.3.0,
+ * 只展开本插件用到的字段与能力对象;未用到的契约成员以模板与宿主源码为准。
+ * ui:slot 的登记成员按旧宿主运行时探测口径声明为可选:旧宿主可能没有它们。
  * 若与 DeepSeek-Chat-Enhanced 源码不一致,以该源码为准。
  * 契约速查：.agents/dsc-plugin-contract.md(组织内只读文件)。
  */
@@ -15,12 +17,21 @@ export type DscCapability =
   | 'notify'
   | 'settings:locale'
   | 'settings:surface'
-  | 'plugins:storage'
+  | 'ui:slot'
   | 'net:fetch'
+  | 'assets:read'
+  | 'assets:download'
+  | 'plugins:storage'
   | 'chat:request'
+  | 'provider:source'
+  | 'provider:run'
 
-/** 挂载点:会话切换事件与请求前环节 */
-export type DscMount = 'session:changed' | 'chat:before-request'
+/**
+ * 挂载点。
+ * 插件可声明 session:changed 与 chat:before-request;
+ * ui:slot-action 与 ui:slot-data 是旧版残留,声明它们不产生授权效果。
+ */
+export type DscMount = 'session:changed' | 'chat:before-request' | 'ui:slot-action' | 'ui:slot-data'
 
 /**
  * 插件清单。
@@ -38,14 +49,132 @@ export interface PluginManifest {
   conflicts?: string[]
   capabilities: DscCapability[]
   mounts?: DscMount[]
+  /** ui:slot 的登记白名单:申请 ui:slot 后只允许登记这里逐项声明的槽位 */
+  slots?: PluginSlotName[]
 }
 
 /**
- * 能力 notify。
- * key 取自宿主 i18n 的既有文案键,插件不自造文案。
+ * 封闭 when 词表;插件不交函数,由宿主按当前会话、生成状态与消息角色求值。
+ * last-message 表示属于最后一轮的消息:最后一条总是命中;最后一条是 assistant 时,
+ * 紧邻其前的那条 user 消息也命中;其他消息不命中。
+ */
+export type PluginSlotWhen =
+  | 'always'
+  | 'has-session'
+  | 'no-session'
+  | 'idle'
+  | 'generating'
+  | 'assistant-message'
+  | 'user-message'
+  | 'last-message'
+
+/**
+ * ui:slot 的槽位名;取值来自引擎的封闭词表(SLOT_NAMES,本版十三个),未知槽位登记会被拒绝,
+ * 且必须同时写入清单 slots 白名单。每个槽位的 kind、scope、replaceRisk 与 allowedWhen
+ * 由宿主槽位预设目录给出,插件描述不得声明 kind、scope、replaceRisk。
+ */
+export type PluginSlotName =
+  | 'nav.panel'
+  | 'conversation.tabs'
+  | 'settings.page'
+  | 'session.panel.section'
+  | 'nav.side'
+  | 'composer.toolbar'
+  | 'composer.notice'
+  | 'overlay.notice'
+  | 'message.actions'
+  | 'menu.item'
+  | 'message.user-actions'
+  | 'conversation.header.actions'
+  | 'message.card'
+
+/** 消息派发键:message.actions 可选,缺省 assistant;message.card 必填 */
+export type PluginMessageDispatchKey = 'user' | 'assistant'
+
+/** 动作按钮的描述;本插件的只读卡片不声明动作,类型保留给 onSlotAction 契约 */
+export interface PluginSlotActionDescriptor {
+  readonly key: string
+  readonly labelKey?: string
+  readonly label?: string
+}
+
+/** 槽位描述共用的排序与显示条件字段 */
+interface PluginSlotOrdering {
+  readonly order?: number
+  readonly priority?: number
+  readonly when?: PluginSlotWhen
+}
+
+/** message.card 的描述:对应角色的受限消息卡片,key 必填 */
+export interface PluginSlotMessageCardDescriptor extends PluginSlotOrdering {
+  readonly id: string
+  readonly key: PluginMessageDispatchKey
+  readonly titleKey?: string
+  readonly title?: string
+  readonly textKey?: string
+  readonly text?: string
+  readonly items?: readonly PluginSlotActionDescriptor[]
+}
+
+/** registerSlot 返回的句柄;dispose 撤销该 slot 的登记,停用随引擎清理 */
+export interface PluginSlotHandle {
+  readonly slot: PluginSlotName
+  readonly id: string
+  dispose(): void
+}
+
+/**
+ * registerSlot 的第二个实参:描述体不带 slot 字段,落点由第一个实参给出。
+ * 本插件只使用 message.card,精简副本只展开这一种描述形态;其余形态见 1.3.0 规范。
+ */
+export type PluginSlotDescriptorBody = PluginSlotMessageCardDescriptor
+
+/** 消息相关动作回调的只读上下文快照;本插件不登记动作,仅保留 1.3.0 类型口径 */
+export interface PluginSlotActionMessageContext {
+  readonly role: PluginMessageDispatchKey
+  readonly isLastMessage: boolean
+  readonly generating: boolean
+}
+
+/** slot 动作回调的载荷;本插件不登记 onSlotAction,类型按 1.3.0 保留 */
+export interface PluginSlotActionPayload {
+  readonly slot: PluginSlotName
+  readonly id: string
+  readonly actionId: string
+  readonly itemKey?: string
+  readonly form?: Record<string, SettingValue>
+  readonly message?: PluginSlotActionMessageContext
+}
+
+/** slot 动作回调的返回;refresh 为 true 时宿主重新向插件索取该 slot 的模型 */
+export interface PluginSlotActionResponse {
+  readonly refresh?: boolean
+}
+
+export type PluginSlotActionHandler = (
+  payload: PluginSlotActionPayload,
+) => PluginSlotActionResponse | undefined
+
+/** ui:slot-data 回流的任意槽位模型:描述体加槽位头 */
+export type PluginSlotModel = PluginSlotDescriptorBody & { readonly slot: PluginSlotName }
+
+/** slot 数据处理器;同步返回当前槽位模型,返回空值表示沿用登记时的描述 */
+export type PluginSlotDataHandler = (
+  slot: PluginSlotName,
+  id: string,
+) => PluginSlotModel | null | undefined
+
+/**
+ * 能力 notify 与 ui:slot。
+ * notify 的 key 取自宿主 i18n 的文案键,插件不自造文案。
+ * ui:slot 的 registerSlot、onSlotAction 与 onSlotData 在 1.3.0 中按清单能力与 slots 白名单授权;
+ * 本地按旧宿主探测口径把它们声明为可选,调用前先以 typeof 检查。
  */
 export interface PluginUiApi {
   notify(key: string, params?: Record<string, string | number>): void
+  registerSlot?(slot: PluginSlotName, descriptor: PluginSlotDescriptorBody): PluginSlotHandle
+  onSlotAction?(slot: PluginSlotName, handler: PluginSlotActionHandler): () => void
+  onSlotData?(slot: PluginSlotName, handler: PluginSlotDataHandler): () => void
 }
 
 /**
@@ -146,7 +275,7 @@ export interface PluginChatApi {
 /**
  * 激活时注入的上下文。
  * 各能力成员只在清单申请了对应能力时可用,未申请时调用抛 PluginCapabilityError。
- * 本插件申请 notify、plugins:storage、chat:request、settings:locale 与 settings:surface。
+ * 本插件申请 notify、plugins:storage、chat:request、settings:locale、settings:surface 与 ui:slot。
  */
 export interface PluginContext {
   /** 当前插件 id,与清单一致 */

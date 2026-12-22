@@ -6,7 +6,7 @@ dsc-llm-tune 是一个 dsc 插件,把 LLM 请求的常规参数直接交给用�
 
 同一个请求的采样参数不该由两个插件同时决定,因此本插件与 dsc-humanize 互斥:两者都申请 `chat:request`、都声明 `chat:before-request`,同时启用时补丁会按登记顺序互相覆盖。互斥声明写在两侧的清单里,本仓库负责自己这一份。宿主不因冲突拒绝安装:两者可以同时安装,但不会同时启用;对方已启用时新插件保持停用并进入待决定冲突,由用户在插件面板选择保留哪一个。
 
-插件最终由 dsc-inner-plugin 收录;参数在宿主插件详情页的设置表单里设定(总开关默认关),JSON 导入保留为兼容路径,取舍见 [docs/design/parameter-tuning.md](docs/design/parameter-tuning.md)。
+插件最终由 dsc-inner-plugin 收录;参数在宿主插件详情页的设置表单里设定(总开关默认关),JSON 导入保留为兼容路径,并在末条 assistant 消息上登记一张只读的 `message.card` 采样参数摘要卡。取舍见 [docs/design/parameter-tuning.md](docs/design/parameter-tuning.md)。
 
 ## 定位
 
@@ -28,8 +28,9 @@ dsc-llm-tune 是一个 dsc 插件,把 LLM 请求的常规参数直接交给用�
 - 一条插件存储链路:参数文档存在 `dsc-llm-tune/params/v1`,激活时读取并装配
 - 一条宿主请求前接线:申请 `chat:request` 能力并声明 `chat:before-request` 挂载点,把设置页取值与导入参数按优先级合并成宿主补丁;两侧都没有时返回 `null`
 - 一份宿主设置表面登记:申请 `settings:locale` 与 `settings:surface`,激活期登记参数字段描述,宿主在插件详情页渲染设置表单
+- 一个 alpha.4 只读消息卡片:申请 `ui:slot` 并声明 `message.card`,在末条 assistant 消息上显示当前生效的采样参数摘要;宿主经 `onSlotData` 刷新时重新读取设置页与导入值,旧宿主拒绝槽位时只记日志
 - 一个最小导入入口:`importParameters(jsonText)` 与 `clearParameters()`,作为兼容路径保留
-- 一套零依赖测试:用 Node 内置的 `node:test` 覆盖参数校验、补丁映射、存储装配、导入导出与设置值合并
+- 一套零依赖测试:用 Node 内置的 `node:test` 覆盖参数校验、补丁映射、存储装配、导入与清除、设置值合并、1.3.0 规范同步及 `message.card` 的中英文描述与旧宿主兼容
 - 尚未实现的:参数文档导出
 
 ## 请求参数与补丁
@@ -118,6 +119,14 @@ clearParameters()
 - 导入路径的限制:入口是函数而非界面,适合批量粘贴、调试与保留空白字符的停止词;设置页有覆盖值的字段以设置页为准,导入值不生效。
 - 撤销导入用 `clearParameters()`;设置页的取值由宿主的设置命名空间管理,不在这条路径里清除,要清空某个字段请在设置页把该项重置为默认。
 
+### 消息卡片摘要(`message.card`)
+
+插件在清单申请 `ui:slot` 并只声明 `message.card`;激活后登记一张只读卡片,派发给 `assistant` 角色、`when: 'last-message'`。标题与正文按激活时的宿主语言输出中英文,不提供动作按钮,不交 React 控件或弹窗。
+
+- 宿主通过 `onSlotData` 索取卡片时,插件用与请求前相同的当前参数读取 helper 重新合并设置页与导入参数,只展示真实生效的 `temperature`、`top_p`、`max_tokens` 与停止词。未设置的字段写「未设置」;停止词逐项按 JSON 字符串转义,换行等控制字符可见。
+- 正文的来源行会说明设置页未启用、已启用但没有覆盖值、部分字段沿用导入参数,或完全由设置页生效;两侧都没有参数时明确请求保持原样。卡片不展示登记默认值、密钥或设置原值。
+- 宿主没有 `ui:slot`、拒绝登记 `message.card` 或 `onSlotData` 登记失败时只写插件日志,不阻断激活,请求补丁、设置页与导入入口照常工作;没有 `onSlotData` 时保留登记时的静态摘要。清单中的 `ui:slot-data` 是旧版挂载点残留,1.3.0 的授权只按 `ui:slot` 与 `slots` 白名单逐位置判定。
+
 ## 与 dsc-humanize 互斥
 
 | 项 | 内容 |
@@ -143,7 +152,7 @@ clearParameters()
 | 清单 Schema | [schemas/manifest/plugin-manifest.schema.json](schemas/manifest/plugin-manifest.schema.json) |
 | 运行时 meta Schema | [schemas/runtime/meta.json](schemas/runtime/meta.json) |
 
-- 规范以 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现为准,本仓库只做收拢与机器可校验化,不新增规则;正文与 dsc-plugin-template 逐字一致,实现与上游文档的口径差异由上游 specs/README.md 的「已知差异」表留痕,本仓只留本地差异。
+- 规范以 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现为准,本仓库只做收拢与机器可校验化,不新增规则。当前规范副本同步 dsc-plugin-template 的 `spec_version` 1.3.0;正文与 Schema 与上游一致,本地精简类型与构建适配差异记在 [specs/README.md](specs/README.md)。
 - 本仓库不发布规范版本;需要引用规范的其他仓库请使用 dsc-plugin-template 的 `specs/spec-version.json`,并用 git 标签或提交固定。
 - 校验命令:`node scripts/validate-specs.mjs`(自检)、`node scripts/validate-specs.mjs <清单文件>`(校验单个清单),不联网、不安装依赖。
 
@@ -171,18 +180,21 @@ dsc-llm-tune/
 ├── schemas/                  # 清单与运行时 meta 的 JSON Schema 及样例
 ├── scripts/
 │   ├── test/                 # 零依赖测试
+│   │   ├── spec-contract.test.ts # 1.3.0 规范、Schema 与类型副本同步回归
 │   │   ├── ts-hooks.mjs      # 让测试直接加载 .ts 源码的解析钩子
-│   │   └── tuning.test.ts    # 参数校验、补丁映射、存储装配、导入与设置值合并
+│   │   └── tuning.test.ts    # 参数校验、补丁映射、存储装配、设置合并与 message.card
 │   └── validate-specs.mjs    # 零依赖规范校验脚本
 ├── specs/                    # 规范副本:运行时规范、开发规范与版本信息
 └── src/
-    ├── index.ts              # 激活与停用入口,设置表面登记与参数导入清除
+    ├── index.ts              # 激活与停用入口,设置表面、槽位登记与参数导入清除
     ├── manifest.ts           # 运行时清单
     ├── types.ts              # 契约类型
     ├── host/
     │   ├── request-patch.ts  # 参数 -> 请求补丁
     │   ├── settings.ts       # 设置表面:字段描述、zh/en 词条与取值优先级合并
     │   └── store.ts          # 参数文档:键名、形状与读取校验
+    ├── slots/
+    │   └── parameter-card.ts # message.card 只读采样参数摘要与中英文描述
     └── tuning/
         └── params.ts         # 参数取值、校验与内存形状
 ```
@@ -279,13 +291,15 @@ dist/
 | `engines` | 否 | 兼容的 dsc-core 版本范围,当前为 `^1.0.0` |
 | `dependencies` | 否 | 依赖的插件 id,本插件没有 |
 | `conflicts` | 否 | 冲突的插件 id,本插件写 `dsc-humanize` |
-| `capabilities` | 是 | 申请的能力:当前为 `notify`、`plugins:storage`、`chat:request`、`settings:locale`、`settings:surface` |
-| `mounts` | 否 | 订阅的挂载点,当前只有 `chat:before-request` |
+| `capabilities` | 是 | 申请的能力:当前为 `notify`、`plugins:storage`、`chat:request`、`settings:locale`、`settings:surface`、`ui:slot` |
+| `mounts` | 否 | 订阅的挂载点:当前为 `chat:before-request` 与兼容旧宿主的 `ui:slot-data` |
+| `slots` | 否 | UI 槽位白名单:当前只声明 `message.card` |
 
 改清单时的注意事项:
 
 - `id` 全局唯一,改动会改变插件身份与存储命名空间,已安装的实例不会自动迁移。
 - `chat:request` 与挂载点 `chat:before-request` 必须同时存在:登记请求前处理器时缺任一项会抛 `PluginCapabilityError`。
+- `ui:slot` 与 `slots` 必须同时声明:当前只在 assistant 的最后一条消息上登记只读参数卡片,没有动作,因此不登记 `onSlotAction`;`ui:slot-data` 只是 1.3.0 之前的兼容挂载点,不产生授权效果。
 - `conflicts` 要与 dsc-humanize 的清单互相对应;宿主按两个方向检出冲突,只改一侧仍有单向声明生效,但两侧都应保持声明。
 - 字段与校验规则的完整说明见 [specs/plugin-develop-spec.md](specs/plugin-develop-spec.md),可用 `node scripts/validate-specs.mjs <清单文件>` 校验。
 
@@ -298,11 +312,12 @@ dist/
 | `chat:request` | `context.chat.onBeforeRequest` | 10 次 / 10 秒(仅登记) |
 | `settings:locale` | `context.settings.locale` | 60 次 / 10 秒 |
 | `settings:surface` | `context.settings.register`、`context.settings.values` | 60 次 / 10 秒(登记与读取共窗) |
+| `ui:slot` | `context.ui.registerSlot`、`context.ui.onSlotData` | 20 次 / 10 秒(仅登记) |
 | `sessions:list`、`sessions:read`、`sessions:rename` | `context.sessions.*` | 本插件未申请 |
 | `events:session` | `context.events.on` | 本插件未申请 |
 | `net:fetch` | `context.net.*` | 仅内置插件可申请,本插件不联网 |
 
-本插件申请 `notify`、`plugins:storage`、`chat:request`、`settings:locale` 与 `settings:surface` 五项能力,声明 `chat:before-request` 一个挂载点:参数要持久化所以需要存储,首次激活提示需要 `notify`,请求补丁需要 `chat:request`,设置页字段描述与取值需要 `settings:surface`,字段标签选词需要 `settings:locale`;会话列表、事件订阅与联网都用不到,不申请。
+本插件申请 `notify`、`plugins:storage`、`chat:request`、`settings:locale`、`settings:surface` 与 `ui:slot` 六项能力,声明 `chat:before-request` 与兼容旧宿主的 `ui:slot-data` 两个挂载点:参数要持久化所以需要存储,首次激活提示需要 `notify`,请求补丁需要 `chat:request`,设置页字段描述与取值需要 `settings:surface`,字段标签与卡片文案选词需要 `settings:locale`,`ui:slot` 只登记 `message.card` 的只读摘要并经 `onSlotData` 刷新;卡片没有动作,不登记 `onSlotAction`。会话列表、事件订阅与联网都用不到,不申请。
 
 ## 常见问题
 
@@ -318,6 +333,12 @@ dist/
 ### 存储里的值被判为不可用
 
 常见原因是 `paramsVersion` 不是 `1`、字段名写成了下划线形式(例如 `top_p`、`max_tokens`)、数值越界、`stop` 超过 4 条或某条超过 32 个字符。日志会给出错误码与字段路径,按提示改好整份重新导入即可,插件不做部分保留。
+
+### 消息卡片没有出现或摘要没有更新
+
+1. 先确认宿主支持 1.3.0 的 `message.card`;插件日志出现「宿主没有 ui:slot 能力」或「登记当前参数卡片失败」说明宿主没有该能力或拒绝了槽位,此时请求补丁仍正常。
+2. 卡片只挂最后一条 assistant 消息,没有 assistant 回复时不显示;宿主在可见表面重新索取 `onSlotData` 时按最新设置与导入值刷新,没有 `onSlotData` 的旧宿主保留登记时的静态摘要。
+3. 摘要里的「未设置」表示当前生效值里没有该字段,不代表登记默认值已生效;来源行会说明设置页未启用、无覆盖值或回落导入参数。
 
 ### 与 dsc-humanize 同时安装后会怎样
 
@@ -336,4 +357,4 @@ dist/
 - 发布前在浏览器控制台执行一次 `import('https://你的地址/plugin.js')`,确认没有语法错误与缺失依赖。
 - `dist/` 已被 `.gitignore` 忽略,需要交付产物时在 Release 中附带。
 - 插件运行在用户浏览器中,可以读取当前会话的可见字段;分发时必须提示用户只安装信任来源的插件。
-- 收录说明或用户说明里要写明:参数在宿主插件详情页的设置表单里设定,总开关默认关;JSON 导入入口作为兼容路径保留,宿主过旧没有设置表面时只有导入路径可用。
+- 收录说明或用户说明里要写明:参数在宿主插件详情页的设置表单里设定,总开关默认关;JSON 导入入口作为兼容路径保留,宿主过旧没有设置表面时只有导入路径可用;`message.card` 是只读摘要,旧宿主没有 `ui:slot` 时只记日志、不影响既有入口。

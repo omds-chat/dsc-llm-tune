@@ -1,6 +1,6 @@
 # dsc 插件规范区
 
-本目录与 [schemas/](../schemas/runtime/meta.json) 一起收拢 dsc 插件的运行时规范、开发规范与 JSON Schema。规范内容来自 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现与其开发文档,正文随本仓库从 dsc-plugin-template 复制保留,本仓库只做收拢、机器可校验化与本地校验,不新增规则;唯一例外是插件联网口径(见下节「权威来源与引用约定」),那是产品裁定,不是对实现的记述。
+本目录与 [schemas/](../schemas/runtime/meta.json) 一起收拢 dsc 插件的运行时规范、开发规范与 JSON Schema。规范内容来自 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现与其开发文档,正文随本仓库从 dsc-plugin-template 复制保留,本仓库只做收拢、机器可校验化与本地校验,不新增规则;当前同步 dsc-plugin-template 的 `spec_version` 1.3.0。
 
 ## 内容
 
@@ -11,8 +11,7 @@
 | [spec-version.json](spec-version.json) | 规范版本与 Schema 路径,供其他仓库引用时锁定 |
 | [../schemas/manifest/plugin-manifest.schema.json](../schemas/manifest/plugin-manifest.schema.json) | 清单 Schema |
 | [../schemas/runtime/meta.json](../schemas/runtime/meta.json) | 运行时 meta Schema |
-| [../schemas/examples/manifest.valid.json](../schemas/examples/manifest.valid.json) | Schema 的通过样例与反例 |
-| [dsc-plugin-template 的 examples/session-digest](https://github.com/omds-chat/dsc-plugin-template/blob/main/examples/session-digest/index.ts) | 先行代码实现:清单导出、激活与停用、能力申请(示例留在上游仓库,本仓库不复制) |
+| [../schemas/examples/](../schemas/examples) | Schema 的正例与反例 |
 | [../scripts/validate-specs.mjs](../scripts/validate-specs.mjs) | 零依赖校验脚本 |
 
 ## 权威来源与引用约定
@@ -24,7 +23,6 @@
 - 跨仓库引用一律用在线 URL,形如 `https://github.com/omds-chat/dsc-plugin-template/blob/main/specs/plugin-runtime-spec.md`,不写相对路径。相对路径只在发出链接的仓库里成立,到了引用方仓库会指向错误位置,克隆、镜像与离线阅读都会失效。
 - 本仓库内部互相引用时才用相对路径,便于本地预览与链接检查;本仓库引用其他仓库的文档同样用在线 URL,不写 `../其他仓库/...`。
 - 插件联网采用产品裁定:插件联网必须受插件引擎管控,由引擎暴露的接口提供联网能力,细则见[运行时规范](plugin-runtime-spec.md) 5.5。该条不是对 `dsc-plugin-engine` 现有行为的记述:插件与宿主同源、跑在页面主线程,引擎在技术上无法阻止插件调用全局 `fetch`,因此按契约约束写入,违反属于不合规,会在收录审核与运行日志里被指出。它也不是「上游文档与实现不一致」,所以不列入下文「已知差异」表。
-- `assets:download` 的能力语义与受信来源层级由组织文档维护,本仓库只收拢插件可见口径,见[运行时规范](plugin-runtime-spec.md) 5.7:`https://github.com/omds-chat/.github/blob/main/docs/repo-spec/asset-download-capability.md`。
 
 ## 校验
 
@@ -38,12 +36,14 @@ node scripts/validate-specs.mjs <meta.json> --schema meta # 校验单个运行�
 
 ## 已知差异
 
-本仓正文与 dsc-plugin-template 逐字一致,规范与实现的取舍在上游完成,本仓不做二次取舍;实现(`dsc-plugin-engine`)与上游文档之间的对照留痕由上游 [specs/README.md](https://github.com/omds-chat/dsc-plugin-template/blob/main/specs/README.md) 的「已知差异」表负责。本仓只在出现真实的本地差异(如自有样例、descriptor 特例)时,按「实现/本仓 vs 上游文档」单向口径在下表留痕,并给上游文件与行号。
+本仓的规范正文、Schema 与样例集已和 dsc-plugin-template 的 `spec_version` 1.3.0 逐字对齐,校验脚本除下表所列的本地构建适配检查外与模板一致。下表只记录本仓相对上游模板仍存在的本地差异,每行给出上游位置,不修改上游文档:
 
-| 主题 | 实现或本仓口径 | 上游文档口径 | 上游位置 |
+| 主题 | 上游(dsc-plugin-template)口径 | 本仓口径 | 上游位置 |
 |:---:|:---:|:---:|:---:|
-
-本表当前没有条目:正文已与上游 1.1.0 逐字一致,本仓没有自有样例、descriptor 特例之类的本地差异。
+| 构建脚本的 meta 推导 | `build.mjs` 的 `buildMeta` 与 `scripts/validate-specs.mjs` 都把 `capabilities`、`mounts`、`slots`、`conflicts` 四项原样搬运 | `scripts/validate-specs.mjs` 已同步为四项都搬运;`build.mjs` 的 `buildMeta` 沿用本插件的精简输出,只写 `name`、`version`、`license`、`description`、`author`、`repo_link`、`dependencies` 与可选 `home_page`,不搬运这四项。`package.json` 的 `dsc` 块未声明这四项,当前 `dist/meta.json` 校验不受影响;运行时清单以产物导出的 `manifest` 为准 | dsc-plugin-template 的 `build.mjs` 的 `buildMeta` 与 `scripts/validate-specs.mjs` |
+| 校验脚本的构建一致性检查 | 模板 `scripts/validate-specs.mjs` 额外读取 `build.mjs` 的 `const MOUNTS` 常量,与挂载点契约比对,缺少该常量即失败 | 本仓 `validate-specs.mjs` 仅在 `build.mjs` 存在该常量时执行这项检查;本仓 `build.mjs` 沿用精简 meta 构建,没有 `MOUNTS`,故跳过。Schema 的挂载点枚举检查及版本、样例、meta 校验未删减 | dsc-plugin-template 的 `scripts/validate-specs.mjs` 中 `build.mjs 的 MOUNTS 与挂载点契约一致` 段 |
+| 规范副本说明 | 模板的 `specs/README.md` 以「本仓库是唯一源头、其他仓库只做在线链接」为约定 | 本仓按自身定位把模板规范复制到本地 `specs/`,并在本文件说明来源与校验方式;规范正文本身与模板一致 | dsc-plugin-template 的 `specs/README.md` |
+| 类型副本 | 1.3.0 规范列出十三个槽位、完整描述形态与所有能力 | [src/types.ts](../src/types.ts) 是按 1.3.0 对齐的本地精简副本,只展开本插件用到的能力与槽位类型;`PluginUiApi` 的槽位登记成员声明为可选,用于旧宿主运行时探测;槽位描述只展开本插件实际使用的 `message.card`。规范正文与 Schema 未删减,新槽位或新能力仍以模板与宿主源码为准 | dsc-plugin-template 的 `specs/plugin-runtime-spec.md` 5.10 与 `specs/plugin-develop-spec.md` 2.1 |
 
 ## 语言
 
@@ -53,4 +53,5 @@ node scripts/validate-specs.mjs <meta.json> --schema meta # 校验单个运行�
 
 本文档只维护最新版本,历史版本由本节的链接负责导航。
 
-本节为占位:仓库当前还没有发布标签,首个版本发布后在此按版本倒序列出,每个条目指向该版本标签下的本文档。
+- 1.3.0:槽位登记按 `allowedWhen` 做逐槽位校验并拒绝插件声明目录字段;消息动作回调补充只读 `message` 上下文;`events:session` 增补只读生成状态与起止变化;补充移动端右栏整页入口。
+- 1.2.0:契约对齐当前宿主,收录十三槽位、`document`/`onSlotDocument`、双参数登记与完整能力表。

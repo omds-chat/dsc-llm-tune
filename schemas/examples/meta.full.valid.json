@@ -1,0 +1,40 @@
+{
+  "name": "@alice/dsc-demo-log",
+  "version": "1.2.0",
+  "license": "Apache-2.0",
+  "description": {
+    "zh-CN": "带能力、挂载点、槽位与冲突声明的示例插件",
+    "en-US": "Demo plugin with capabilities, mounts, slots and conflicts"
+  },
+  "author": "Alice",
+  "home_page": "https://github.com/example/dsc-demo-log",
+  "repo_link": "https://github.com/example/dsc-demo-log",
+  "capabilities": [
+    "sessions:read",
+    "events:session",
+    "chat:request",
+    "plugins:storage"
+  ],
+  "mounts": [
+    "session:changed",
+    "chat:before-request",
+    "ui:slot-action",
+    "ui:slot-data"
+  ],
+  "slots": [
+    "nav.panel",
+    "composer.toolbar"
+  ],
+  "conflicts": [
+    "dsc-demo-log-legacy"
+  ],
+  "dependencies": {
+    "dsc": "^1.0.0"
+  },
+  "attached": {
+    "favicon": "https://example.com/favicon.ico",
+    "intro_image": [
+      "https://example.com/intro.png"
+    ]
+  }
+}

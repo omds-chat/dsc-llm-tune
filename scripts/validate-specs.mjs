@@ -18,6 +18,12 @@ const SCHEMA_FILES = {
 const EXAMPLE_DIR = 'schemas/examples'
 const INVALID_DIR = 'schemas/examples/invalid'
 const SPEC_VERSION_FILE = 'specs/spec-version.json'
+const MOUNT_POINTS = [
+  'session:changed',
+  'chat:before-request',
+  'ui:slot-action',
+  'ui:slot-data',
+]
 
 const SUPPORTED_KEYWORDS = new Set([
   '$schema',
@@ -374,6 +380,12 @@ const deriveMetaFromPackage = () => {
   if (dsc.attached !== undefined) {
     meta.attached = dsc.attached
   }
+  // 与 build.mjs 的 buildMeta 保持一致:四项原样搬运,没写就不产出
+  for (const key of ['capabilities', 'mounts', 'slots', 'conflicts']) {
+    if (dsc[key] !== undefined) {
+      meta[key] = dsc[key]
+    }
+  }
   return meta
 }
 
@@ -417,6 +429,33 @@ const selfCheck = () => {
     const loaded = loadSchema(name)
     schemas[name] = loaded
     report(loaded.relativePath, loaded.errors.length === 0, loaded.errors.join('; '))
+  }
+
+  const compareMountPoints = (actual) => {
+    if (!Array.isArray(actual)) {
+      return '缺少挂载点枚举'
+    }
+    const missing = MOUNT_POINTS.filter((mount) => !actual.includes(mount))
+    const extra = actual.filter((mount) => !MOUNT_POINTS.includes(mount))
+    const duplicated = actual.filter((mount, index) => actual.indexOf(mount) !== index)
+    return [
+      missing.length > 0 ? '缺少 ' + missing.join('、') : '',
+      extra.length > 0 ? '多出 ' + extra.join('、') : '',
+      duplicated.length > 0 ? '重复 ' + duplicated.join('、') : '',
+    ].filter(Boolean).join('; ')
+  }
+  for (const name of Object.keys(SCHEMA_FILES)) {
+    const mountDetail = compareMountPoints(schemas[name].document?.$defs?.mount?.enum)
+    report(SCHEMA_FILES[name].path + ' 的 mount 枚举', mountDetail === '', mountDetail)
+  }
+  // 本仓 build.mjs 沿用精简 meta 构建:不维护模板的 MOUNTS 常量,也不把 mounts 写进 meta.json。
+  // 模板的 build.mjs MOUNTS 一致性检查只在存在该常量时执行;契约本身的 Schema 枚举校验不变。
+  const buildSource = readFileSync(path.join(ROOT, 'build.mjs'), 'utf8')
+  const buildMountsBlock = buildSource.match(/const MOUNTS = \[([\s\S]*?)\]/)
+  if (buildMountsBlock !== null) {
+    const buildMounts = [...buildMountsBlock[1].matchAll(/'([^']+)'/g)].map((match) => match[1])
+    const buildMountDetail = compareMountPoints(buildMounts)
+    report('build.mjs 的 MOUNTS 与挂载点契约一致', buildMountDetail === '', buildMountDetail)
   }
 
   console.log('[3/4] 样例文档')

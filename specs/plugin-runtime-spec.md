@@ -83,20 +83,20 @@
 | `notify` | `context.ui.notify` | 10 次 / 10 秒 | 同步调用 | 全部插件 |
 | `settings:locale` | `context.settings.locale` | 60 次 / 10 秒 | 3 秒 | 全部插件 |
 | `settings:surface` | `context.settings.register`、`values`、`overrides`、`onChange` | 60 次 / 10 秒(登记与读取) | 3 秒(仅 `overrides`) | 全部插件 |
-| `ui:slot` | `context.ui.registerSlot`、`onSlotAction`、`onSlotData` | 20 次 / 10 秒(仅登记) | 同步调用 | 全部插件 |
+| `ui:slot` | `context.ui.registerSlot`、`onSlotAction`、`onSlotData`、`onSlotDocument` | 20 次 / 10 秒(仅登记) | 登记同步返回;文档通道回调由宿主异步发起,单次 15 秒 | 全部插件 |
 | `net:fetch` | `context.net.getText` | 10 次 / 10 秒 | 内层 10 秒中止请求,外层 12 秒兜底 | 仅内置插件 |
 | `assets:read` | `context.assets.readText`、`readBytes` | 120 次 / 10 秒 | 内层 10 秒中止请求,外层 12 秒兜底 | 全部插件 |
 | `assets:download` | `context.assets.download` | 3 次 / 10 秒,窗口内累计总流量 512MB | 不设单次超时 | 仅受信来源插件 |
 | `plugins:storage` | `context.storage.get`、`set`、`remove` | 100 次 / 10 秒 | 同步调用 | 全部插件 |
 | `chat:request` | `context.chat.onBeforeRequest` | 10 次 / 10 秒(仅登记) | 同步调用,全部处理器共用 10 毫秒预算 | 全部插件 |
-| `provider:source` | `context.provider.registerSource` | 50 次 / 10 秒(按声明次数) | 同步调用 | 全部插件 |
+| `provider:source` | `context.provider.registerSource`、`unregisterSource` | 50 次 / 10 秒(仅 `registerSource` 计声明次数) | 同步调用 | 全部插件 |
 | `provider:run` | `context.provider.run` | 10 次 / 10 秒 | 15 秒(只覆盖建立调用) | 全部插件 |
 
 - 限流按插件实例独立计数,每个插件各有一份时间窗,所有能力的窗口统一为 10 秒滑动窗口;`context.events.on` 每调用一次消耗 `events:session` 的一个名额。
 - 上表与实现里的策略表一一对应,数值只在那里维护;同步限流时改策略表,再改本节数字。
 - 「同步调用」表示该成员同步返回,没有超时(同步调用不适用超时);`events:session`、`chat:request` 与 `ui:slot` 是登记型成员,登记本身同步返回,同样没有超时。
-- 登记型成员的限流按「登记次数」计:每次 `context.events.on`、`context.chat.onBeforeRequest`、`context.settings.onChange`,以及每次 `context.ui.registerSlot`、`onSlotAction`、`onSlotData` 各占一个名额;之后的事件回调、请求前调用、设置变更回调、槽位动作回调与页面数据索取都由引擎发起,不再占用名额。`events:session` 的 5 次 / 10 秒约束的是注册次数——同一插件在一次激活内最多登记 5 个事件处理器,窗口滚过之后可以继续登记。
-- `provider:source` 的上限按「声明次数」计:每次 `context.provider.registerSource` 占一个名额,一个插件可能声明多条端点;声明集中在激活阶段,超过上限抛 `PluginRateLimitError`,整次激活失败并按失败路径撤销该插件的全部声明。
+- 登记型成员的限流按「登记次数」计:每次 `context.events.on`、`context.chat.onBeforeRequest`、`context.settings.onChange`,以及每次 `context.ui.registerSlot`、`onSlotAction`、`onSlotData`、`onSlotDocument` 各占一个名额;之后的事件回调、请求前调用、设置变更回调、槽位动作回调、页面数据索取与文档通道回调都由引擎发起,不再占用名额。`events:session` 的 5 次 / 10 秒约束的是注册次数——同一插件在一次激活内最多登记 5 个事件处理器,窗口滚过之后可以继续登记。
+- `provider:source` 的上限按「声明次数」计:每次 `context.provider.registerSource` 占一个名额,一个插件可能声明多条端点;声明集中在激活阶段,超过上限抛 `PluginRateLimitError`,整次激活失败并按失败路径撤销该插件的全部声明。`context.provider.unregisterSource(id)` 只撤销本插件自己的该 id 声明,不占名额。
 - `settings:surface` 的登记与读取共用一个窗口:每次 `register` 占一个名额,`values`、`overrides` 的读取与 `onChange` 的登记同样计数;3 秒超时只落在异步成员 `overrides` 上。
 - `assets:download` 与 `assets:read` 分开计数:大体积传输次数少而流量大,传输次数与总流量分别计;大体积传输不设单次超时,进度与取消由宿主界面承担。
 - `provider:run` 的超时只兜住「建立调用」这一段:`text.generate` 的回流事件在调用返回后惰性产出,占的是调用方的迭代时间,不占这个预算;要中断就在 `options.signal` 上取消。
@@ -128,7 +128,8 @@
 | `context.ui.notify(key, params?)` | 无返回 | 宿主提示,key 取自宿主 i18n 既有文案键 |
 | `context.ui.registerSlot(slot, descriptor)` | 句柄 | 登记 UI 槽位描述,见 5.10 |
 | `context.ui.onSlotAction(slot, handler)` | 释放函数 | 登记槽位动作回调,见 5.10 |
-| `context.ui.onSlotData(slot, handler)` | 释放函数 | 登记槽位页面数据处理器,见 5.10 |
+| `context.ui.onSlotData(slot, handler)` | 释放函数 | 登记槽位数据处理器,见 5.10 |
+| `context.ui.onSlotDocument(slot, handler)` | 释放函数 | 登记页面 `document` 区块的异步文档通道,见 5.10 |
 | `context.settings.locale(options?)` | `Promise<'zh-CN' \| 'en-US'>` | 当前语言 |
 | `context.settings.register(descriptor)` | 释放函数 | 登记 `settings:surface` 字段描述,见 5.9 |
 | `context.settings.values()` | `Record<string, SettingValue>` | 只读自身设置生效值,见 5.9 |
@@ -144,6 +145,7 @@
 | `context.assets.download(assetId, options?)` | `Promise<Uint8Array>` | 引擎代取大体积资产,仅受信来源插件,见 5.7 |
 | `context.chat.onBeforeRequest(handler)` | 释放函数 | 登记请求前补丁处理器,见 5.8 |
 | `context.provider.registerSource(descriptor)` | 无返回 | 声明供应端点,只登记、不执行,见 5.11 |
+| `context.provider.unregisterSource(id)` | 无返回 | 撤销本插件自己的端点声明,不占限流名额,见 5.11 |
 | `context.provider.run(capability, payload, options?)` | `Promise<ProviderRunResult>` | 按端点执行一次能力调用,见 5.11 |
 
 `options` 为 `{ signal?: AbortSignal }`,用于取消异步调用;取消抛 `PluginAbortError`。异步能力单次超时见 4 的「单次上限」列,超时抛 `PluginTimeoutError`;`net:fetch` 的内层 10 秒中止与 `postJson` 的 5 秒中止见 5.5 节。
@@ -152,9 +154,9 @@
 
 | 数据 | 可见字段 |
 |:---:|:---:|
-| 会话摘要 | `id`、`title`、`createdAt`、`updatedAt` |
+| 会话摘要 | `id`、`title`、`createdAt`、`updatedAt`、只读 `generating` |
 | 会话内容 | 摘要字段与 `messages`;消息含 `id`、`role`、`createdAt`、`text`、`attachments`,附件含 `name`、`size`、`isImage` |
-| 事件 | `session:changed` 与当前会话 `activeId` |
+| 事件 | `session:changed`；载荷含当前 `activeId`、只读 `generating`，生成开始/结束时另含 `generation: { sessionId, generating }` |
 | 设置 | 当前语言;本插件登记的字段描述、自身生效值与覆盖状态(其他插件的设置不可见;secret 字段不返回值,只回答是否已配置) |
 | 插件数据 | 该插件自己写入的键值,读写按插件 id 隔离 |
 | 请求前切片 | 当前请求里最后一条用户消息的文本;不给整段会话 |
@@ -167,6 +169,9 @@
 - `on` 返回释放函数;引擎在停用、卸载与激活失败时自动执行,插件不要重复调用。
 - 处理器逐个插件、逐个隔离:同步抛错与异步拒绝都只写入该插件日志,不影响其他处理器。
 - 挂载点表当前为 `session:changed` 与 `chat:before-request`,后者服务请求前补丁(见 5.8),需同时申请能力 `chat:request`。引擎的挂载点枚举另含 `ui:slot-action` 与 `ui:slot-data`,它们是旧版「按挂载点声明槽位处理器」的残留:槽位处理器的授权已改由清单 `slots` 白名单逐槽位判定(见 5.10),声明这两个挂载点不产生任何授权效果。
+
+- `session:changed` 载荷为 `{ type: 'session:changed', activeId, generating, generation? }`:`activeId` 是当前活动会话 id(无会话为 `null`);`generating` 只读表示当前活动会话是否正在生成。`generation` 只在某个会话开始或结束生成时出现,为 `{ sessionId, generating }`(`true` 开始、`false` 结束,可能是后台会话);普通会话切换与列表更新不带它。
+- 生成起止复用 `events:session` 能力与 `session:changed` 订阅,不新增能力或挂载点;事件载荷只读,不暴露 store 句柄。
 
 ### 5.3 提示与设置
 
@@ -297,6 +302,7 @@
 | `min` / `max` / `step` | 否 | number 的取值范围与步进;步进只影响控件交互,不参与校验 |
 | `maxLength` / `pattern` | 否 | text 的长度上限与形态约束;pattern 必须能通过 `new RegExp` 编译 |
 | `options` | select 必填 | 2 到 32 个选项,每项 `{ value, labelKey 或 label }`,value 不得重复 |
+| `sourceCredential` | 否,仅 secret | 供应端点凭证映射 `{ sourceId, baseUrl }` 或 `{ sourceId, baseUrlFieldKey }`,两种基址二选一;非 secret 字段携带、`sourceId` 不合法、基址非法或引用的字段不是同一份描述里的 text 字段时按 `invalid-source-credential` 整份拒绝。映射生效时该 secret 写入供应端点凭证库,`secretConfigured` 以凭证库查询结果为准;映射的 `sourceId` 须由调用插件当前生效地声明 |
 
 规模上限:最多 32 个字段,描述序列化后不超过 8KB,超限按 `too-many-fields` / `descriptor-too-large` 拒绝。
 
@@ -317,35 +323,62 @@
 
 ### 5.10 UI 槽位
 
-申请能力 `ui:slot` 后,插件可在激活期用 `context.ui.registerSlot(slot, descriptor)` 登记一份声明式描述,宿主按描述的 `slot` 把内容渲染到对应落点。能力只有一个,位置不止一个:槽位名是引擎侧的封闭枚举,新增落点只扩枚举与宿主渲染,不新增能力标识。本版开放十个槽位,按描述形态分两类:
+申请能力 `ui:slot` 后,插件可在激活期用 `context.ui.registerSlot(slot, descriptor)` 登记一份声明式描述,宿主按登记时的槽位把内容渲染到对应落点。`descriptor` 体不带 `slot` 字段,槽位名由第一个参数给出。能力只有一个,位置不止一个:槽位名是引擎侧的封闭枚举,新增落点只扩枚举与宿主渲染,不新增能力标识。DeepSeek-Chat-Enhanced 本版开放十三个槽位。每个槽位在槽位预设目录里预置 kind、scope、replaceRisk 与 allowedWhen,插件只能按该预设登记。插件描述不得声明 `kind`、`scope` 或 `replaceRisk`,出现即按 `invalid-kind` / `invalid-scope` / `invalid-replace-risk` 拒绝;目录自检也只接受 `add`、`dispatch` 与 `root`、`session` 等开放口径,本版不开放 replace,也不开放 takeover。语义与落点:
 
 | 槽位 | 类型 | 落点 | 语义 |
 |:---:|:---:|:---:|:---:|
 | `nav.panel` | 页面型 | 侧边栏导航行区域 + 主区整页 | 登记一项 = 导航行区域里的一行(图标 + 标题),点击切换到该插件页面 |
 | `conversation.tabs` | 页面型 | 会话视图标签栏 + 主区整页 | 登记一项 = 标签栏里的一个标签,选中后主区整块换成该插件页面;标签切换不改会话上下文 |
 | `settings.page` | 页面型 | 系统设置的「插件」分组 | 登记一项 = 设置页里的一个入口(页面标题 + 插件名),点击后渲染该页面;分组只在有登记项时出现 |
-| `session.panel.section` | 页面型 | 会话视图右侧面板的默认页 | 登记一项 = 该页里带标题的一段,多项按 order 逐段排列 |
+| `session.panel.section` | 页面型 | 会话视图右侧面板的默认页 | 登记一项 = 该页里带标题的一段,多项按排序键逐段排列 |
 | `nav.side` | 页面型 | 会话右栏的标签栏 | 登记一项 = 右栏标签栏里的一个可切换标签;标签只在右栏内切换,不改主区、不改会话上下文 |
-| `composer.toolbar` | 位置型 | 输入框下方的工具条 | 登记一项 = 工具条里的一个按钮,点击触发动作回调,`actionId` 是描述里的 `actionKey` |
+| `composer.toolbar` | 位置型 | 输入框下方的工具条 | 登记一项 = 工具条里的一个按钮,可选 `side` 为 `left` 或 `right`,缺省 `right`;左右分开渲染。点击触发动作回调,`actionId` 是描述里的 `actionKey` |
 | `composer.notice` | 位置型 | 输入框上方 | 登记一项 = 输入卡顶部的一条通知条,左侧色条随 `tone` 取蓝/琥珀/红 |
 | `overlay.notice` | 位置型 | 右上角全局面板通知栈 | 同一插件的多条通知合并成一张悬浮卡片(按插件分组),不拦截页面点击 |
-| `message.actions` | 位置型 | 助手消息底部的操作行 | 登记一项 = 操作行里的一组按钮,点击触发动作回调,`itemKey` 是消息 id |
-| `menu.item` | 位置型 | 会话行与消息的右键菜单 | 登记一项 = 右键菜单里的一项,`target` 决定挂在会话行还是消息上,`itemKey` 是会话 id 或消息 id |
+| `message.actions` | 派发型 | 按消息角色派发的操作行 | 登记一项 = 一组按钮。可选 `key` 为 `user` 或 `assistant`,缺省 `assistant`。宿主按当前消息角色取条目。点击触发动作回调,`actionId` 是条目键,`itemKey` 是消息 id |
+| `menu.item` | 位置型 | 会话行与消息的右键菜单 | 登记一项 = 右键菜单里的一项,`target` 决定挂在会话行还是消息上;`target=message` 同时覆盖用户消息与助手消息。`itemKey` 是会话 id 或消息 id |
+| `message.user-actions` | 位置型 | 用户消息底部动作行 | 登记一项 = 用户消息底部的一组按钮,描述形态同 `message.actions` 的 `items` |
+| `conversation.header.actions` | 位置型 | 会话页头 | 登记一项 = 页头动作按钮,描述形态同 `composer.toolbar` 的文案与动作键 |
+| `message.card` | 派发型 | 对应角色的消息卡片 | 必须给 `key` 为 `user` 或 `assistant`。受限卡片只含标题、正文与可选动作,不做自由布局 |
+
+槽位预设目录如下。`scope=session` 的槽位在无活动会话时不投影。`replaceRisk` 写入目录供校验与文档披露;本版全部开放槽位的 kind 都不是 replace。目录表的 `allowedWhen` 列是该槽位登记期允许的 `when` 集合:根作用域页面与通知只允许 `always`、`has-session`、`no-session`;会话作用域非消息槽位只允许 `always`、`has-session`、`idle`、`generating`;`message.actions`、`message.user-actions`、`message.card` 与 `menu.item`(`target=message`)在会话作用域集合上再允许 `assistant-message`、`user-message`、`last-message`;`menu.item` 当 `target=session` 时排除这三项。
+
+| 槽位 | kind | scope | replaceRisk | allowedWhen |
+|:---:|:---:|:---:|:---:|:---|
+| `nav.panel` | add | root | none | `always`、`has-session`、`no-session` |
+| `conversation.tabs` | add | session | none | `always`、`has-session`、`idle`、`generating` |
+| `settings.page` | add | root | none | `always`、`has-session`、`no-session` |
+| `session.panel.section` | add | session | none | `always`、`has-session`、`idle`、`generating` |
+| `nav.side` | add | session | none | `always`、`has-session`、`idle`、`generating` |
+| `composer.toolbar` | add | session | shadows-shipped-ui | `always`、`has-session`、`idle`、`generating` |
+| `composer.notice` | add | session | none | `always`、`has-session`、`idle`、`generating` |
+| `overlay.notice` | add | root | none | `always`、`has-session`、`no-session` |
+| `message.actions` | dispatch | session | shadows-shipped-ui | 会话作用域集合 + `assistant-message`、`user-message`、`last-message` |
+| `menu.item` | add | session | shadows-shipped-ui | target=session 为会话作用域集合;target=message 再加消息三项 |
+| `message.user-actions` | add | session | shadows-shipped-ui | 会话作用域集合 + `assistant-message`、`user-message`、`last-message` |
+| `conversation.header.actions` | add | session | shadows-shipped-ui | `always`、`has-session`、`idle`、`generating` |
+| `message.card` | dispatch | session | none | 会话作用域集合 + `assistant-message`、`user-message`、`last-message` |
+
+会话作用域集合指 `always`、`has-session`、`idle`、`generating`;消息三项指 `assistant-message`、`user-message`、`last-message`。
+
+描述可带可选 `priority` 与 `when`。排序先按 `priority` 升序(数值越小越靠前,未给按 0),同值再按 `order` 升序,再按登记序。`when` 词表是 `always`、`has-session`、`no-session`、`idle`、`generating`、`assistant-message`、`user-message`、`last-message`。省略按 `always`;非法值或不在该槽位 `allowedWhen` 集合内的值登记期按 `invalid-when` 拒绝。宿主按当前会话、生成状态与消息角色求值,插件不交函数;不命中不渲染。`last-message` 表示属于最后一轮的消息:最后一条消息总是命中;若最后一条是 assistant,紧邻其前的那条 user 消息也命中;其他消息不命中(包括末尾连续两条 user 时较早的那条)。会话摘要另有只读 `generating`,供 `when` 与插件读取当前是否在生成;不新增写能力,不暴露 store。
 
 槽位授权按白名单逐位置判定:清单申请 `ui:slot` 后,只允许登记 `slots` 白名单逐个声明的槽位(白名单字段的写法见[开发规范](plugin-develop-spec.md) 2.5),未声明的槽位登记时按未授权拒绝;槽位名不在枚举内按 `unknown-slot` 拒绝安装。槽位是可选项:插件不登记就没有任何入口,界面保持既有行为(没有 `nav.panel` 登记时导航行区域只有插件面板一行,没有 `conversation.tabs` 登记时标签栏整块不渲染,其余槽位同理)。与 5.9 同法,插件只交描述、不交控件:控件形态、样式与 i18n 全部归宿主。
 
-页面型槽位(五个)的描述共用同一份字段:
+页面型槽位(五个)的描述共用同一份字段。下表是宿主校验并收敛后的描述形态:`registerSlot(slot, descriptor)` 的 `descriptor` 不带 `slot`,槽位由第一个参数给出:
 
 | 字段 | 必填 | 说明 |
 |:---:|:---:|:---:|
-| `slot` | 是 | 槽位名,必须在槽位枚举内且已写入清单 `slots` 白名单 |
+| `slot` | 是 | 槽位名,由 `registerSlot` 的第一个参数给出,必须在槽位枚举内且已写入清单 `slots` 白名单 |
 | `id` | 是 | `^[a-z][a-z0-9-]{0,63}$`,同一槽位内跨插件唯一(先登记者占位,同插件重复登记同 id 时替换前一份),与插件 id 共同构成页面入口的键 |
 | `titleKey` / `title` | 是 | 二选一:`titleKey` 必须是宿主 i18n 字典里的键,`title` 是插件直给的文案(1 到 40 字符);导航行、标签、设置入口、右栏段落标题与右栏标签页的名字都用它 |
 | `iconKey` | 否 | 图标键,由宿主图标查表解析,未命中时用通用插件图标;校验只看形态(1 到 64 字符),不进 i18n 词表 |
 | `order` | 否 | 同槽位内的排序键:升序,同值按登记顺序,未给按 0 |
+| `priority` | 否 | 排序优先键:升序,数值越小越靠前,未给按 0;同值再按 `order` |
+| `when` | 否 | 宿主求值的显示条件,取值见上表词表;省略按 `always` |
 | `blocks` | 是 | 区块数组,1 到 64 个,按声明顺序渲染 |
 
-区块四种:
+区块五种:
 
 | 区块 | 字段 | 说明 |
 |:---:|:---:|:---:|
@@ -353,36 +386,47 @@
 | `list` | `items`、`itemAction?` | 条目数组(至多 200 条),每条 `{ key, titleKey 或 title, description?, badgeKey 或 badge }`;条目键不得重复,`description` 是 1 到 200 字符的直给文案,标题与徽标复用设置字段标签的文案口径;`itemAction` 是可选的逐条动作 `{ key, labelKey 或 label }` |
 | `form` | `fields` | 复用 5.9 的五种字段描述与宿主控件,字段键在同一页面内不得重复(跨区块同键同样拒绝) |
 | `actions` | `items` | 按钮组(至多 8 个),每项 `{ key, labelKey 或 label }`,键不得重复 |
+| `document` | `labelKey` 或 `label`(可选) | 通用文档编辑入口;页面描述里只放轻量区块 `{ id, type: 'document', labelKey? 或 label? }`,schema、值与修订号走 `context.ui.onSlotDocument` 的独立异步通道,不计入 8KB 页面描述。`labelKey` 必须是宿主字典键,`label` 是 1 到 40 字符的直给文案;都不给时宿主用通用标题。非法标题按 `invalid-document` 拒绝 |
 
-规模上限:最多 64 个区块,描述序列化后不超过 8KB,超限按 `too-many-blocks` / `descriptor-too-large` 拒绝。
+规模上限:最多 64 个区块,描述序列化后不超过 8KB,超限按 `too-many-blocks` / `descriptor-too-large` 拒绝。`document` 区块的 schema、值与修订号不受这 8KB 约束,另有下文文档通道的上限。
 
-位置型槽位(五个)的描述不带 `blocks`,共同字段是 `id` 与可选的 `order`,其余字段:
+位置型与派发型槽位的描述不带 `blocks`,共同字段是 `id` 与可选的 `order`、`priority`、`when`,其余字段:
 
 | 槽位 | 字段 | 说明 |
 |:---:|:---:|:---:|
-| `composer.toolbar` | `labelKey` 或 `label`、`actionKey` | 按钮文案与动作键;`actionKey` 走键词表 `^[a-z][a-z0-9-]{0,63}$`,回调时作为 `actionId` |
+| `composer.toolbar` | `labelKey` 或 `label`、`actionKey`、`side`? | 按钮文案与动作键;`side` 取 `left` 或 `right`,缺省 `right`;`actionKey` 走键词表 `^[a-z][a-z0-9-]{0,63}$`,回调时作为 `actionId` |
 | `composer.notice` | `tone`、`textKey` 或 `text` | `tone` 取 `info`/`warning`/`error`(闭集);正文二选一,`textKey` 必须是宿主字典里的键,`text` 是 1 到 2000 字符的直给文案 |
 | `overlay.notice` | `level`、`textKey` 或 `text` | `level` 取值与 `tone` 同一套;正文口径同上 |
-| `message.actions` | `items` | 1 到 8 个条目,每条 `{ key, labelKey 或 label }` 与 actions 区块同形;键不得重复,回调时条目键作为 `actionId` |
-| `menu.item` | `target`、`labelKey` 或 `label`、`actionKey` | `target` 取 `message`/`session`,决定挂到消息右键还是会话行右键;`actionKey` 口径同工具条 |
+| `message.actions` | `items`、`key`? | 1 到 8 个条目,每条 `{ key, labelKey 或 label }` 与 actions 区块同形;键不得重复。派发键 `key` 缺省 `assistant`,可取 `user` 或 `assistant`;回调时条目键作为 `actionId` |
+| `menu.item` | `target`、`labelKey` 或 `label`、`actionKey` | `target` 取 `message`/`session`;`target=message` 同时覆盖用户消息与助手消息;`actionKey` 口径同工具条 |
+| `message.user-actions` | `items` | 形态同 `message.actions` 的 `items`,渲染在用户消息底部动作行 |
+| `conversation.header.actions` | `labelKey` 或 `label`、`actionKey` | 形态同 `composer.toolbar` 的文案与动作键,渲染在会话页头 |
+| `message.card` | `key`、`titleKey` 或 `title`、`textKey` 或 `text`、`items`? | `key` 必须是 `user` 或 `assistant`;卡片只含标题、正文与可选动作 |
 
-描述非法(槽位不在枚举、槽位未写入白名单、同槽位内 id 与其他插件重复、非法 id、非法文案、非法图标键、非法排序、非法动作键、非法 `tone`/`level`/`target`、空区块、超过 64 个区块、重复区块 id、未知区块类型、非法条目、非法动作、非法说明文字、非法表单字段、跨区块重复字段键、超规模)都让整份注册失败,抛 `PluginSlotError`,`code` 是结构化问题码,同时提示 `pluginSlotRejected`(白名单缺失另提示 `pluginSlotNotGranted`)。登记返回带槽位名与页面 id 的句柄,释放函数进入插件的 disposer 集合,停用随引擎清理(激活中途失败同样撤销);同一插件重复登记同 id 槽位时替换前一份。
+描述非法(槽位不在枚举、槽位未写入白名单、同槽位内 id 与其他插件重复、非法 id、非法文案、非法图标键、非法排序、非法 `priority`、非法或该槽位不允许的 `when`、非法 `kind`/`scope`/`replaceRisk`、非法 `side`、非法派发键、非法动作键、非法 `tone`/`level`/`target`、空区块、超过 64 个区块、重复区块 id、未知区块类型、非法条目、非法动作、非法说明文字、非法表单字段、跨区块重复字段键、非法 `document` 区块、超规模)都让整份注册失败,抛 `PluginSlotError`,`code` 是结构化问题码,同时提示 `pluginSlotRejected`(白名单缺失另提示 `pluginSlotNotGranted`)。登记返回带槽位名与页面 id 的句柄,释放函数进入插件的 disposer 集合,停用随引擎清理(激活中途失败同样撤销);同一插件重复登记同 id 槽位时替换前一份,旧句柄的 `dispose` 不撤销新登记。
 
-两个回调处理器:
+三个回调处理器。登记动作与数据处理器、以及异步文档通道时,都要求清单申请能力 `ui:slot` 且把对应槽位写入 `slots` 白名单,缺任一项抛 `PluginCapabilityError` 或 `PluginSlotError`:
 
 | 处理器 | 登记 | 回调时机 |
 |:---:|:---:|:---:|
-| 动作 | `context.ui.onSlotAction(slot, handler)` | 用户点击该槽位上的动作按钮、工具条按钮或菜单项时,引擎同步回调一次,载荷 `{ slot, id, actionId, itemKey?, form? }`;`slot` 一定出现,`itemKey` 在 list 逐条动作、消息操作行与菜单项上出现,`form` 是页面表单区块的当前草稿值,页面没有表单区块时不出现 |
-| 页面数据 | `context.ui.onSlotData(slot, handler)` | 宿主进入页面或动作返回刷新指示时,引擎同步索取当前页面模型,传槽位名与页面 id;处理器同步返回页面描述,返回 null 表示沿用登记时的描述 |
+| 动作 | `context.ui.onSlotAction(slot, handler)` | 用户点击该槽位上的动作按钮、工具条按钮或菜单项时,引擎同步回调一次,载荷 `{ slot, id, actionId, itemKey?, form?, message? }`;`slot` 一定出现,`itemKey` 在 list 逐条动作、消息操作行与菜单项上出现,`form` 是页面表单区块的当前草稿值,页面没有表单区块时不出现,`message` 只在消息相关动作上出现 |
+| 槽位数据 | `context.ui.onSlotData(slot, handler)` | 宿主进入页面、实际渲染可见的位置型/派发型槽位,或动作返回刷新指示时,引擎同步索取当前模型,传槽位名与登记 id;处理器同步返回同槽位描述,返回 null 表示沿用登记时的描述。页面型槽位回流页面模型;位置型与派发型槽位允许回流同槽位描述以刷新文案。非法、抛错或 slot/id 错配的回流回落登记描述,原因写插件日志 |
+| 文档通道 | `context.ui.onSlotDocument(slot, handler)` | 只对已登记页面里的 `document` 区块生效。处理器提供 `load` 与 `save`,可选 `importText` 与 `exportDocument`;宿主在进入文档、保存、导入或导出时异步调用,单次超时 15 秒。同插件再次登记替换前一份 |
 
 回调约定:
 
-- 动作处理器同步返回 `{ refresh: true }` 时,宿主重新向插件索取页面模型;异步工作由插件自行发起,完成后用 `context.ui.notify` 提示,页面数据等用户下次进入或下一次刷新指示再更新。
-- 两个处理器的回调由引擎发起,不占插件的限流名额;`ui:slot` 的限流按登记次数计,见 4。
-- 数据处理器返回的模型按登记期同一份校验收敛:非法、抛错或 slot/id 与所请求页面不一致时回落到登记时的缺省模型,返回 null 表示沿用登记描述,原因写插件日志;未实现页面数据处理器的插件页面静态显示。
+- 动作处理器同步返回 `{ refresh: true }` 时,宿主重新向插件索取模型;异步工作由插件自行发起,完成后用 `context.ui.notify` 提示,数据等用户下次进入或下一次刷新指示再更新。
+- 三个处理器的回调由引擎发起,不占插件的限流名额;`ui:slot` 的限流按登记次数计,见 4。
+- 数据处理器返回的模型按登记期同一份校验收敛:非法、抛错或 slot/id 与所请求页面不一致时回落到登记时的缺省模型,返回 null 表示沿用登记描述,原因写插件日志;未实现槽位数据处理器的插件静态显示登记描述。
+- `message` 只读上下文只出现在 `message.actions`、`message.user-actions`、`message.card` 的动作按钮与 `menu.item`(`target=message`)的点击载荷上,形状 `{ role: 'user' | 'assistant', isLastMessage: boolean, generating: boolean }`:`role` 是点击所在消息的角色,`isLastMessage` 与 `last-message` when 同一口径,`generating` 是点击时当前活动会话是否在生成;它是值快照,不暴露 store 句柄。
 - 页面表单的值只活在宿主侧的脏值生命周期里(改动即脏、字段级非法给出问题文案、可重置为默认),没有落盘动作;用户点击动作按钮时,宿主把当前草稿值随载荷交给插件。
+- 文档通道不新增槽位枚举、能力或挂载点。`load` 每次装载都重新给出 schema、已保存值与修订号;`save` 带当前草稿与基线修订号,成功后返回新修订号(可带回规范化后的值);`importText` 只收到用户选择的文本文件内容,插件拿不到 File、路径或文件系统;`exportDocument` 的文件名、MIME 与文本由插件完整生成。失败用 `{ ok: false, message?, errors? }` 返回,`errors` 带路径。同一插件同一文档同时只允许一次保存,第二次返回 `busy`。页面切换、插件停用、回调替换或同文档重新装载后的迟到结果一律丢弃。
 
-撤销语义:停用撤销该插件的全部槽位登记与两个处理器;卸载时引擎再兜底清一次,避免未激活过的插件留下残留。正停在被撤销页面上的视图自动退回会话,并用一次气泡说明。
+文档通道的规模与形态上限:schema 序列化不超过 128 KiB,值不超过 512 KiB,导入文本与导出文本各不超过 1 MiB;schema 嵌套深度不超过 8,节点总数不超过 256,数组硬上限 500 项,字符串校验上限 200000 字符,修订号 1 到 200 字符。值必须是纯 JSON。受限 schema 的根必须是固定属性对象;节点类型为 `string`、`number`、`integer`、`boolean`、`enum`、`object`、`array`。
+
+撤销语义:停用撤销该插件的全部槽位登记与全部处理器(含异步文档回调);卸载时引擎再兜底清一次,避免未激活过的插件留下残留。正停在被撤销页面上的视图自动退回会话,并用一次气泡说明。
+
+宿主落点与移动端:五个页面型槽位按声明渲染页面或会话右栏;`session.panel.section` 与 `nav.side` 在桌面位于会话视图可收起的右栏,没有可见登记时右栏不渲染。移动端没有并排右栏,会话页头只在有当前可见右栏登记时显示宿主入口按钮;点击打开宿主整页,内含关闭/返回、同样的段落或标签与区块渲染(复用页面区块渲染器),没有可见登记时不显示入口。右栏开关与移动端入口均不改会话上下文、不提交插件控件,桌面右栏行为保持不变。
 
 ### 5.11 供应端点与按端点执行
 
@@ -391,7 +435,8 @@
 | 环节 | 入口 | 说明 |
 |:---:|:---:|:---:|
 | 声明 | `context.provider.registerSource(descriptor)` | 清单申请 `provider:source` 后可用;登记一份端点描述,只登记、不执行、不发起网络请求。描述不合格抛 `PluginSourceError`,原因取 `id`、`label`、`format`、`baseUrl`、`capabilities`、`endpoints` 之一,并提示 `pluginSourceRejected`;限流按声明次数计(见 4),超过上限抛 `PluginRateLimitError`,整次激活失败并按失败路径撤销该插件的全部声明 |
-| 执行 | `context.provider.run(capability, payload, options?)` | 清单申请 `provider:run` 后可用;引擎选端点、读凭证、组装请求,失败按错误码抛 `PluginProviderRunError`。两条能力分开:声明是交描述,执行会花用户填的 Key 与端点额度,授权单位不该相同 |
+| 注销 | `context.provider.unregisterSource(id)` | 清单申请 `provider:source` 后可用;只撤销本插件自己的该 id 声明,不占 `provider:source` 限流名额;id 未声明时无操作 |
+| 执行 | `context.provider.run(capability, payload, options?)` | 清单申请 `provider:run` 后可用;`options.sourceId` 只可选调用插件当前生效拥有的端点,省略时取该能力在注册表里的第一个端点;引擎读凭证、组装请求,失败按错误码抛 `PluginProviderRunError`。两条能力分开:声明是交描述,执行会花用户填的 Key 与端点额度,授权单位不该相同 |
 
 端点描述的字段:
 
@@ -406,9 +451,9 @@
 
 端点能力标识共九个:`text.generate`、`reasoning.think`、`vision.image`、`document.read`、`audio.asr`、`audio.tts`、`tool.web-search`、`tool.read-url`、`models.list`。它们不出现在插件清单里,只出现在端点描述的能力清单里;本版只有 `text.generate` 与 `models.list` 接通,其余七项在执行前按 `capability-unimplemented` 拒绝。
 
-合并与冲突:端点 id 不同各自入表;id 相同且定义一致时能力清单取并集,声明方都记进声明方列表;id 相同但定义不一致时,先声明的那份临时生效,后声明的不生效,记一条冲突。定义比对只看 `format`、规范化后的 `baseUrl` 与 `endpoints` 三项,`label` 差异只算展示差异,不判冲突。未决期的代价写在明处:后声明方的插件会看到 id 在表里,但执行期只认先声明方的基址;冲突方声明的能力不进能力矩阵;冲突只体现在注册表视图与引擎日志里,需要宿主界面主动展示;先声明方退出后,下一份声明重新成为唯一定义。停用或卸载插件时撤销该插件的全部声明。
+合并与冲突:端点 id 不同各自入表;同插件对同 id 再次声明替换自己的旧定义;id 相同且定义一致时能力清单取并集,声明方都记进声明方列表;id 相同但定义不一致时,先声明的那份临时生效,后声明的不生效,记一条冲突。定义比对只看 `format`、规范化后的 `baseUrl` 与 `endpoints` 三项,`label` 差异只算展示差异,不判冲突。未决期的代价写在明处:后声明方的插件会看到 id 在表里,但执行期只认先声明方的基址;冲突方声明的能力不进能力矩阵;冲突只体现在注册表视图与引擎日志里,需要宿主界面主动展示;先声明方退出后,下一份声明重新成为唯一定义。`unregisterSource(id)` 只撤销本插件自己的该 id 声明;停用或卸载插件时撤销该插件的全部声明。
 
-执行链路固定四段:从注册表选出端点(按声明顺序,取该能力的第一个端点;缺凭证按 `credential-missing` 报错,不会悄悄换到下一个端点)→ 按「端点 id + 规范化后的基址」读凭证 → 带描述与载荷调用内核 → 回流原样透传,失败换成可判定的错误码。本版端点选择是全局的:拿到 `provider:run` 的插件可以在其他插件声明的端点上发起调用;端点选择交给用户、按插件限定可选集合与失败回退是上游的后续计划,插件侧的调用形态不变。
+执行链路固定四段:从注册表选出端点 → 按「端点 id + 规范化后的基址」读凭证 → 带描述与载荷调用内核 → 回流原样透传,失败换成可判定的错误码。未给 `options.sourceId` 时取该能力在注册表里的第一个端点(全局首端点,保持历史兼容),不核对声明方;给出时只可选调用插件当前生效拥有的端点(当前生效声明方是调用插件),否则按 `capability-unavailable` 拒绝,不回退到其他端点。该 id 不在注册表里时错误对象的 `sourceId` 为 `null`,存在但不归调用插件时保留该 id;端点归调用插件但未声明本次能力时同样按 `capability-unavailable` 拒绝。显式选择只影响本次调用,不改变声明顺序;缺凭证按 `credential-missing` 报错,不会悄悄换到下一个端点。按插件限定可选集合、用户级默认端点与失败回退仍是上游的后续计划,插件侧的调用形态不变。
 
 返回形态按能力区分:`text.generate` 返回 `{ kind: 'stream', events }`,`events` 是异步可迭代物,逐条产出 `text`、`thinking`、`title` 与 `end` 四类事件,鉴权与网络失败要到第一次迭代时才抛出;`models.list` 返回 `{ kind: 'models', models }`,一次性返回,`models` 每项只有 `id`。
 
@@ -419,7 +464,7 @@
 | `credential-missing` | 没有该「端点 id + 基址」的凭证记录,或凭证存储读不出来 |
 | `credential-stale` | 同一端点 id 存在别的基址的记录,端点换过主机,旧 Key 不能复用 |
 | `credential-rejected` | 端点以 401 或 403 拒绝凭证 |
-| `capability-unavailable` | 没有端点提供该能力,或选中的端点未声明它 |
+| `capability-unavailable` | 没有端点提供该能力,选中的端点未声明它,显式 `options.sourceId` 不在注册表里,或当前生效声明方不是调用插件 |
 | `capability-unimplemented` | 端点声明了该能力,本版尚未接通 |
 | `endpoint-unreachable` | 请求没有拿到响应:网络层失败,或端点基址不可用 |
 | `protocol-error` | 拿到响应但不符合协议:非 2xx、非流式响应、JSON 不合法、流提前结束 |
@@ -497,4 +542,5 @@ Schema 是静态校验,最终以宿主安装时的校验结果为准。清单 Sc
 
 本文档只维护最新版本,历史版本由本节的链接负责导航。
 
-本节为占位:仓库当前还没有发布标签,首个版本发布后在此按版本倒序列出,每个条目指向该版本标签下的本文档。
+- 1.3.0:运行时校验按槽位限制 `allowedWhen` 并拒绝插件声明 `kind`/`scope`/`replaceRisk`;消息动作回调新增只读 `message` 上下文;`events:session` 的 `session:changed` 增加只读 `generating` 与生成起止 `generation` 变化;补充移动端右栏整页入口口径。
+- 1.2.0:补齐 `document` 区块与 `onSlotDocument` 异步通道,统一 `registerSlot(slot, descriptor)` 双参数登记,对齐 `last-message` 与位置型/派发型 `onSlotData` 回流。

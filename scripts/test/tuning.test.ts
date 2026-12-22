@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { createBeforeRequestHandler } from '../../src/host/request-patch.ts'
@@ -10,13 +11,18 @@ import {
   deactivate,
   getActiveParameters,
   importParameters,
+  manifest,
 } from '../../src/index.ts'
+import { buildParameterCardDescriptor, PARAMETER_CARD_ID, PARAMETER_CARD_SLOT } from '../../src/slots/parameter-card.ts'
 import { resolveParameters } from '../../src/host/settings.ts'
 import { readParameters } from '../../src/tuning/params.ts'
 import type { ParameterSet } from '../../src/tuning/params.ts'
 import type {
   ChatBeforeRequestHandler,
   PluginContext,
+  PluginSlotDataHandler,
+  PluginSlotDescriptorBody,
+  PluginSlotName,
   SettingDescriptor,
   SettingValue,
 } from '../../src/types.ts'
@@ -41,6 +47,11 @@ interface FakeContext {
   settingsValues: Record<string, SettingValue>
   /** 设置值读取是否抛错;模拟限流等读取失败 */
   failValues: boolean
+  /** ui:slot:登记记录、数据处理器与失败注入 */
+  slotRegistrations: Array<{ slot: PluginSlotName; descriptor: PluginSlotDescriptorBody }>
+  slotDataHandlers: Map<PluginSlotName, PluginSlotDataHandler>
+  slotReject: Error | null
+  failSlotData: boolean
 }
 
 /**
@@ -62,17 +73,40 @@ const createFakeContext = (initial?: Record<string, unknown>): FakeContext => {
     registered: null,
     settingsValues: {},
     failValues: false,
+    slotRegistrations: [],
+    slotDataHandlers: new Map(),
+    slotReject: null,
+    failSlotData: false,
   }
 
   fake.context = {
     id: 'dsc-llm-tune',
-    version: '0.1.0',
+    version: '0.1.2',
     log: (message) => {
       logs.push(message)
     },
     ui: {
       notify: (key) => {
         notices.push(key)
+      },
+      registerSlot: (slot, descriptor) => {
+        if (fake.slotReject !== null) throw fake.slotReject
+        fake.slotRegistrations.push({ slot, descriptor })
+        return {
+          slot,
+          id: descriptor.id,
+          dispose: () => {
+            const index = fake.slotRegistrations.findIndex((entry) => entry.slot === slot && entry.descriptor.id === descriptor.id)
+            if (index >= 0) fake.slotRegistrations.splice(index, 1)
+          },
+        }
+      },
+      onSlotData: (slot, handler) => {
+        if (fake.failSlotData) throw new Error('slot data denied')
+        fake.slotDataHandlers.set(slot, handler)
+        return () => {
+          fake.slotDataHandlers.delete(slot)
+        }
       },
     },
     settings: {
@@ -595,5 +629,217 @@ test('activate: 英文宿主登记英文标签', async () => {
   const descriptor = fake.registered
   assert.ok(descriptor !== null)
   assert.equal(descriptor.fields[0]?.label, 'Use settings page values')
+  const card = fake.slotRegistrations.find((entry) => entry.slot === PARAMETER_CARD_SLOT)?.descriptor
+  assert.equal(card?.title, 'LLM Tune active sampling parameters')
+  assert.ok(card?.text?.includes('Source:'))
 })
 
+test('版本: package.json 与 manifest 为 0.1.2,并声明 message.card 槽位', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
+
+  assert.equal(pkg.version, '0.1.2')
+  assert.equal(manifest.version, '0.1.2')
+  assert.ok(manifest.capabilities.includes('ui:slot'))
+  assert.deepEqual(manifest.slots, ['message.card'])
+  assert.ok(manifest.mounts?.includes('ui:slot-data'))
+})
+
+test('参数卡片: 中文描述展示导入回落值与转义停止词,不展示设置页被关闭的旧值', () => {
+  const descriptor = buildParameterCardDescriptor({
+    locale: 'zh-CN',
+    settingsValues: { ...DEFAULT_SETTINGS, enabled: false, temperature: 0.3 },
+    imported: { temperature: 0.7, topP: 0.9, maxTokens: 2048, stop: ['\n\nUser:', 'END'] },
+  })
+
+  assert.equal(descriptor.id, PARAMETER_CARD_ID)
+  assert.equal(descriptor.key, 'assistant')
+  assert.equal(descriptor.when, 'last-message')
+  assert.equal(descriptor.title, 'LLM Tune 当前采样参数')
+  assert.equal(descriptor.items, undefined)
+  const text = descriptor.text ?? ''
+  assert.ok(text.includes('温度: 0.7'))
+  assert.ok(text.includes('top_p: 0.9'))
+  assert.ok(text.includes('max_tokens: 2048'))
+  assert.ok(text.includes('停止词: "\\n\\nUser:"、"END"'))
+  assert.ok(text.includes('设置页未启用;当前使用导入参数。'))
+  assert.equal(text.includes('0.3'), false)
+})
+
+test('参数卡片: 英文空值用 not set,未设定时明确请求保持原样', () => {
+  const descriptor = buildParameterCardDescriptor({ locale: 'en-US', settingsValues: null, imported: null })
+
+  assert.equal(descriptor.title, 'LLM Tune active sampling parameters')
+  assert.equal(descriptor.text, [
+    'Temperature: not set',
+    'top_p: not set',
+    'max_tokens: not set',
+    'Stop sequences: not set',
+    'Source: The settings page is unavailable and no imported parameters are set; requests are left unchanged.',
+  ].join('\n'))
+})
+
+test('参数卡片: 设置页已启用但无覆盖值时明确回落导入参数', () => {
+  const descriptor = buildParameterCardDescriptor({
+    locale: 'zh-CN',
+    settingsValues: { ...DEFAULT_SETTINGS, enabled: true },
+    imported: { temperature: 0.7, topP: 0.9, maxTokens: 2048, stop: ['A'] },
+  })
+
+  const text = descriptor.text ?? ''
+  assert.ok(text.includes('温度: 0.7'))
+  assert.ok(text.includes('max_tokens: 2048'))
+  assert.ok(text.includes('设置页已启用,但没有覆盖值;当前使用导入参数。'))
+  assert.equal(text.includes('4096'), false)
+})
+
+test('参数卡片: 设置页覆盖与导入参数逐字段混用时如实标注', () => {
+  const descriptor = buildParameterCardDescriptor({
+    locale: 'zh-CN',
+    settingsValues: { ...DEFAULT_SETTINGS, enabled: true, temperature: 0.3 },
+    imported: { temperature: 0.7, topP: 0.9, maxTokens: 2048, stop: ['END'] },
+  })
+
+  const text = descriptor.text ?? ''
+  assert.ok(text.includes('温度: 0.3'))
+  assert.ok(text.includes('top_p: 0.9'))
+  assert.ok(text.includes('max_tokens: 2048'))
+  assert.ok(text.includes('停止词: "END"'))
+  assert.ok(text.includes('设置页已启用;部分字段沿用导入参数。'))
+})
+
+test('参数卡片: 设置页全部覆盖时不再标注导入来源', () => {
+  const descriptor = buildParameterCardDescriptor({
+    locale: 'zh-CN',
+    settingsValues: {
+      ...DEFAULT_SETTINGS,
+      enabled: true,
+      temperature: 0.2,
+      'top-p': 0.4,
+      'max-tokens': 512,
+      stop: 'END, DONE',
+    },
+    imported: { temperature: 0.7, topP: 0.9, maxTokens: 2048, stop: ['IMPORTED'] },
+  })
+
+  const text = descriptor.text ?? ''
+  assert.ok(text.includes('温度: 0.2'))
+  assert.ok(text.includes('top_p: 0.4'))
+  assert.ok(text.includes('max_tokens: 512'))
+  assert.ok(text.includes('停止词: "END"、"DONE"'))
+  assert.ok(text.includes('设置页已启用;当前使用设置页参数。'))
+  assert.equal(text.includes('导入'), false)
+})
+
+test('activate: 登记 message.card 只读槽位,onSlotData 回流带 slot 头', async () => {
+  await reset()
+  const fake = createFakeContext({ [PARAMS_STORAGE_KEY]: JSON.parse(VALID_DOCUMENT) as unknown })
+  fake.settingsValues = { ...DEFAULT_SETTINGS, enabled: true, temperature: 0.3 }
+
+  await activate(fake.context)
+
+  assert.equal(fake.slotRegistrations.length, 1)
+  const registered = fake.slotRegistrations[0]
+  assert.ok(registered)
+  assert.equal(registered?.slot, PARAMETER_CARD_SLOT)
+  assert.equal(registered?.descriptor.id, PARAMETER_CARD_ID)
+  assert.equal(registered?.descriptor.key, 'assistant')
+  assert.equal(registered?.descriptor.when, 'last-message')
+  assert.equal(registered?.descriptor.title, 'LLM Tune 当前采样参数')
+  assert.ok(registered?.descriptor.text?.includes('温度: 0.3'))
+  assert.ok(registered?.descriptor.text?.includes('top_p: 0.9'))
+  assert.ok(registered?.descriptor.text?.includes('部分字段沿用导入参数。'))
+  assert.equal(registered?.descriptor.items, undefined)
+
+  const handler = fake.slotDataHandlers.get(PARAMETER_CARD_SLOT)
+  assert.ok(handler)
+  const model = handler?.(PARAMETER_CARD_SLOT, PARAMETER_CARD_ID)
+  assert.equal(model?.slot, PARAMETER_CARD_SLOT)
+  assert.equal(model?.id, PARAMETER_CARD_ID)
+  assert.ok(model?.text?.includes('温度: 0.3'))
+  assert.equal(handler?.(PARAMETER_CARD_SLOT, 'another-card'), null)
+  assert.ok(fake.logs.some((message) => message.includes('已登记当前参数卡片')))
+})
+
+test('activate: onSlotData 按当前设置与导入值刷新,设置关闭后回落导入', async () => {
+  await reset()
+  const fake = createFakeContext({ [PARAMS_STORAGE_KEY]: JSON.parse(VALID_DOCUMENT) as unknown })
+  fake.settingsValues = { ...DEFAULT_SETTINGS, enabled: true, temperature: 0.3, 'max-tokens': 512 }
+  await activate(fake.context)
+  const handler = fake.slotDataHandlers.get(PARAMETER_CARD_SLOT)
+  assert.ok(handler)
+
+  let text = handler?.(PARAMETER_CARD_SLOT, PARAMETER_CARD_ID)?.text ?? ''
+  assert.ok(text.includes('温度: 0.3'))
+  assert.ok(text.includes('max_tokens: 512'))
+  assert.ok(text.includes('top_p: 0.9'))
+  assert.ok(text.includes('部分字段沿用导入参数。'))
+
+  fake.settingsValues = { ...DEFAULT_SETTINGS, enabled: false, temperature: 0.3, 'max-tokens': 512 }
+  text = handler?.(PARAMETER_CARD_SLOT, PARAMETER_CARD_ID)?.text ?? ''
+  assert.ok(text.includes('温度: 0.7'))
+  assert.ok(text.includes('max_tokens: 2048'))
+  assert.ok(text.includes('设置页未启用;当前使用导入参数。'))
+
+  importParameters(JSON.stringify({ paramsVersion: 1, temperature: 0.1 }))
+  text = handler?.(PARAMETER_CARD_SLOT, PARAMETER_CARD_ID)?.text ?? ''
+  assert.ok(text.includes('温度: 0.1'))
+  assert.ok(text.includes('top_p: 未设置'))
+  assert.ok(text.includes('max_tokens: 未设置'))
+})
+
+test('activate: 旧宿主没有 registerSlot 时只记日志,请求补丁和设置页照常', async () => {
+  await reset()
+  const fake = createFakeContext({ [PARAMS_STORAGE_KEY]: JSON.parse(VALID_DOCUMENT) as unknown })
+  const notify = fake.context.ui.notify
+  fake.context.ui = { notify }
+
+  await activate(fake.context)
+
+  assert.equal(fake.slotRegistrations.length, 0)
+  assert.ok(fake.logs.some((message) => message.includes('宿主没有 ui:slot 能力')))
+  assert.ok(fake.registered !== null)
+  assert.deepEqual(fake.handlers[0]?.({ lastUserMessage: 'hi' }), {
+    temperature: 0.7,
+    topP: 0.9,
+    maxTokens: 2048,
+    stop: ['\n\nUser:'],
+  })
+})
+
+test('activate: registerSlot 拒绝 message.card 时只记日志,既有功能不受影响', async () => {
+  await reset()
+  const fake = createFakeContext({ [PARAMS_STORAGE_KEY]: JSON.parse(VALID_DOCUMENT) as unknown })
+  fake.slotReject = new Error('slot-not-granted')
+
+  await activate(fake.context)
+
+  assert.equal(fake.slotRegistrations.length, 0)
+  assert.equal(fake.slotDataHandlers.size, 0)
+  assert.ok(fake.logs.some((message) => message.includes('登记当前参数卡片失败')))
+  assert.ok(fake.logs.some((message) => message.includes('slot-not-granted')))
+  assert.ok(fake.registered !== null)
+  assert.deepEqual(fake.handlers[0]?.({ lastUserMessage: 'hi' }), {
+    temperature: 0.7,
+    topP: 0.9,
+    maxTokens: 2048,
+    stop: ['\n\nUser:'],
+  })
+})
+
+test('activate: onSlotData 登记失败时保留静态卡片并继续激活', async () => {
+  await reset()
+  const fake = createFakeContext({ [PARAMS_STORAGE_KEY]: JSON.parse(VALID_DOCUMENT) as unknown })
+  fake.failSlotData = true
+
+  await activate(fake.context)
+
+  assert.equal(fake.slotRegistrations.length, 1)
+  assert.equal(fake.slotDataHandlers.size, 0)
+  assert.ok(fake.logs.some((message) => message.includes('数据刷新失败')))
+  assert.deepEqual(fake.handlers[0]?.({ lastUserMessage: 'hi' }), {
+    temperature: 0.7,
+    topP: 0.9,
+    maxTokens: 2048,
+    stop: ['\n\nUser:'],
+  })
+})

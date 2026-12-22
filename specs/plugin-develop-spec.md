@@ -9,7 +9,7 @@
 - 不直接操作宿主 DOM:`context` 未提供 DOM 或插槽接口,界面提示统一走 `context.ui.notify`;需要页面或界面入口的插件用声明式 UI 槽位(见[运行时规范](plugin-runtime-spec.md) 5.10)。
 - 用户可见文案使用宿主文案键:`notify` 的 `key` 取自宿主 i18n 的既有键,不硬编码中英文句子。
 - 代码风格与宿主一致:单引号、无分号、2 空格缩进、具名导出、模块内相对导入带 `.js` 后缀。
-- 类型副本可脱离宿主源码使用:本仓库 [src/types.ts](../src/types.ts) 是契约的精简副本,缺的字段以宿主源码为准。
+- 类型副本可脱离宿主源码使用:本仓库 [src/types.ts](../src/types.ts) 是插件可见契约的本地副本,与宿主源码不一致时以宿主源码为准。
 
 ## 2. 清单
 
@@ -46,7 +46,7 @@
 | `assets:read` | 无 | 按地址读取远端资产,三态结果,见[运行时规范](plugin-runtime-spec.md) 5.7 |
 | `assets:download` | 仅受信来源插件:来源为内部插件合集(`inner`)或社区插件合集(`awesome`)且本地来源结论为「已确认」;第三方申请按 `unknown-capability` 拒绝。清单须同时声明 `assets` 块,见 2.6 与[运行时规范](plugin-runtime-spec.md) 5.7 | 引擎代取大体积资产并校验 SHA-512 |
 | `chat:request` | 须同时声明挂载点 `chat:before-request` | 登记请求前补丁处理器,见[运行时规范](plugin-runtime-spec.md) 5.8 |
-| `ui:slot` | 须同时在清单 `slots` 白名单声明要登记的槽位,见 2.5 | 登记声明式 UI 槽位描述,见[运行时规范](plugin-runtime-spec.md) 5.10 |
+| `ui:slot` | 须同时在清单 `slots` 白名单声明要登记的槽位,见 2.5 | 用 `context.ui.registerSlot(slot, descriptor)` 登记声明式 UI 槽位描述,并用 `onSlotAction`、`onSlotData`、`onSlotDocument` 登记回调,见[运行时规范](plugin-runtime-spec.md) 5.10 |
 | `provider:source` | 无 | 声明供应端点,见[运行时规范](plugin-runtime-spec.md) 5.11 |
 | `provider:run` | 无 | 在选中的端点上发起一次执行,见[运行时规范](plugin-runtime-spec.md) 5.11 |
 | `net:fetch` | 仅内置插件,第三方申请按 `unknown-capability` 拒绝;插件也不得自建网络通道,见[运行时规范](plugin-runtime-spec.md) 5.5 | 受管控的 GET 文本读取与 JSON 计数请求 |
@@ -108,7 +108,7 @@ export const manifest: PluginManifest = {
 
 ### 2.5 UI 槽位白名单
 
-`slots` 是 `ui:slot` 能力的逐位置授权:清单申请 `ui:slot` 后,插件只允许登记这里逐个声明的槽位,未声明的槽位登记时按未授权拒绝。槽位名取自引擎的封闭枚举,不得重复,枚举之外的槽位按 `unknown-slot` 拒绝安装;由 `meta.json` 推导的安装清单可以缺该字段,安装阶段会用产物导出的清单补齐,与 `mounts` 的补齐口径一致。槽位枚举、槽位语义与描述形态见[运行时规范](plugin-runtime-spec.md) 5.10。
+`slots` 是 `ui:slot` 能力的逐位置授权:清单申请 `ui:slot` 后,插件只允许登记这里逐个声明的槽位,未声明的槽位登记时按未授权拒绝。槽位名取自引擎的封闭枚举,不得重复,枚举之外的槽位按 `unknown-slot` 拒绝安装;由 `meta.json` 推导的安装清单可以缺该字段,安装阶段会用产物导出的清单补齐,与 `mounts` 的补齐口径一致。本版开放十三个槽位:`nav.panel`、`conversation.tabs`、`settings.page`、`session.panel.section`、`nav.side`、`composer.toolbar`、`composer.notice`、`overlay.notice`、`message.actions`、`menu.item`、`message.user-actions`、`conversation.header.actions`、`message.card`。槽位预设目录、槽位语义与描述形态见[运行时规范](plugin-runtime-spec.md) 5.10。插件只交描述、不交控件。登记入口是 `context.ui.registerSlot(slot, descriptor)`,描述体不带 `slot` 字段。页面型槽位可声明第五种区块 `document`;该区块的 schema、值与修订号走 `context.ui.onSlotDocument(slot, handler)`,不新增能力或挂载点。
 
 ```ts
 export const manifest: PluginManifest = {
@@ -142,7 +142,7 @@ export const manifest: PluginManifest = {
   - `~`:主版本与次版本一致且不低于下界。
   - `>=`、`<=`、精确版本:按三段数字比较;`=1.0.0` 与 `1.0.0` 等价。
 - `engines` 缺省视为不限制。
-- 依赖与冲突按插件 id 判定,不比较版本;依赖在安装时必须已存在,在激活时必须已处于 `active`,否则不启用(记录标记 `inactive`,错误字段写入 `missing-dependency:<id>`)。冲突在安装期与启用期都按两个方向检出,均不拒绝安装或启用,处置见[运行时规范](plugin-runtime-spec.md) 3。
+- 依赖与冲突按插件 id 判定,不比较版本;依赖在安装时必须已存在,在激活时必须已处于 `active`,否则不启用(记录标记 `inactive`,错误字段写入 `missing-dependency:<id>`)。冲突在安装期与启用期都按两个方向检出:安装不因冲突被拒绝,对方在启用中时新插件保持停用并写入待决定记录;启用期检出时涉及插件全部停用并写入待决定记录,本次启用返回 `conflict`,处置见[运行时规范](plugin-runtime-spec.md) 3。
 
 ## 4. 运行时 meta
 
@@ -164,7 +164,7 @@ export const manifest: PluginManifest = {
 | `dependencies.dsc` | 是 | 声明兼容的 dsc 版本文本 |
 | `attached` | 否 | 预留,引擎当前不读;可选附加资源:`favicon` 为 URI,`intro_image` 为不重复的 URI 数组 |
 
-引擎对离线包的 `meta.json` 只做最小校验:`meta.json` 须是合法 UTF-8 且可解析,`name`、`version`、`author` 非空,`version` 为三段数字,`dependencies.dsc` 存在时须为单段版本范围,任一不满足按 `invalid-meta` 拒绝。构建时按 [运行时 meta Schema](../schemas/runtime/meta.json) 做完整自校验,比引擎更严,便于尽早发现问题。
+引擎对离线包的 `meta.json` 只做最小校验:`meta.json` 须是合法 UTF-8 且可解析,`name`、`version`、`author` 非空,`version` 为三段数字,`dependencies.dsc` 存在时须为单段版本范围,任一不满足按 `invalid-meta` 拒绝。引擎对 `description` 采用宽松口径:字符串按中英同文处理,字段缺失按空串处理;Schema 仍要求双语对象。构建时按 [运行时 meta Schema](../schemas/runtime/meta.json) 做完整自校验,比引擎更严,便于尽早发现问题。
 
 五条与清单的关系:
 
@@ -291,4 +291,5 @@ Schema 是静态校验,最终判定仍由宿主在安装时给出。清单 Schem
 
 本文档只维护最新版本,历史版本由本节的链接负责导航。
 
-本节为占位:仓库当前还没有发布标签,首个版本发布后在此按版本倒序列出,每个条目指向该版本标签下的本文档。
+- 1.3.0:随运行时规范同步槽位 `allowedWhen` 与目录字段不可由插件声明、消息动作只读上下文、`events:session` 生成状态字段;清单字段与白名单规则未变。
+- 1.2.0:补齐十三槽位白名单、`document` 区块与 `context.ui.registerSlot(slot, descriptor)` 双参数登记。

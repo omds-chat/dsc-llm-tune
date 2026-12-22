@@ -55,7 +55,7 @@
     },
     "conflicts": {
       "type": "array",
-      "description": "预留,引擎当前不读。清单支持 conflicts,安装时按插件 id 判定冲突并返回 conflict;但由 meta.json 推导清单的两条路径(离线包与市场)都不读取本字段,写在这里不产生任何拦截效果,冲突声明仍须写在产物导出的 manifest 里。",
+      "description": "预留,引擎当前不读。清单支持 conflicts,安装期与启用期都按插件 id 两个方向检出,安装不因冲突被拒绝;由 meta.json 推导清单的两条路径(离线包与市场)都不读取本字段,写在这里不产生任何效果,冲突声明仍须写在产物导出的 manifest 里。",
       "items": {
         "$ref": "#/$defs/pluginId"
       }
@@ -157,10 +157,12 @@
     },
     "mount": {
       "type": "string",
-      "description": "挂载点名,取自 dsc-core 的挂载点表 MOUNT_POINTS",
+      "description": "挂载点名,取自 dsc-core 的挂载点表 MOUNT_POINTS;ui:slot-action 与 ui:slot-data 是旧版残留,仅保留取值兼容,不产生授权效果",
       "enum": [
         "session:changed",
-        "chat:before-request"
+        "chat:before-request",
+        "ui:slot-action",
+        "ui:slot-data"
       ]
     },
     "slot": {
@@ -176,7 +178,10 @@
         "composer.notice",
         "overlay.notice",
         "message.actions",
-        "menu.item"
+        "menu.item",
+        "message.user-actions",
+        "conversation.header.actions",
+        "message.card"
       ]
     },
     "pluginId": {
